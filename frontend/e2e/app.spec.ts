@@ -5,12 +5,17 @@ const SHOTS = '../docs/screenshots'
 interface DebugInfo {
   heatUpdates: number
   lastHeatHour: number
-  lastHeatFeatures: number
+  lastHeatPixels: number
 }
 
 declare global {
   interface Window {
-    __wtr?: DebugInfo & { map: unknown }
+    __wtr?: DebugInfo & {
+      map: unknown
+      heatBuildMs?: number
+      heatSize?: [number, number]
+      heatSample?: (lon: number, lat: number) => number
+    }
   }
 }
 
@@ -32,6 +37,50 @@ async function planDallasDenver(page: Page, load = '34000') {
   await expect(page.getByTestId('recommendation-title')).toBeVisible({ timeout: 90_000 })
 }
 
+/** The example trip with a what-if storm; returns the plan response. */
+async function planWhatIf(page: Page, storm: 'Windstorm' | 'Downpour' | 'Blizzard') {
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Try Dallas to Denver' }).click()
+  await page.getByText('What-if: simulate a storm').click()
+  await page.getByRole('radio', { name: storm, exact: true }).click()
+  const planResponse = page.waitForResponse((r) => r.url().includes('/api/routes/plan'))
+  const heatResponse = page.waitForResponse((r) => r.url().includes('/api/heatmap'), {
+    timeout: 120_000,
+  })
+  await page.getByRole('button', { name: 'Plan routes' }).click()
+  const plan = (await (await planResponse).json()) as PlanJson
+  await expect(page.getByTestId('recommendation-title')).toBeVisible({ timeout: 90_000 })
+  const heat = (await (await heatResponse).json()) as HeatJson
+  return { plan, heat }
+}
+
+interface PlanJson {
+  scenario: { kind: string; lon: number; lat: number; peak_time: string; radius_km: number }
+  request: { departure: string }
+  analyses: Record<
+    string,
+    {
+      recommendation: { route_id: string; summary: string }
+      routes: Record<string, { summary: { miles_by_level: Record<string, number> } }>
+    }
+  >
+}
+
+interface HeatJson {
+  points: [number, number][]
+  times: string[]
+  wind_mph: (number | null)[][]
+  scenario: unknown
+}
+
+/** Same piecewise mapping as src/lib/risk.ts continuousScore, for wind only. */
+function windScore(mph: number): number {
+  const b = [25, 35, 45, 55]
+  if (mph < 25) return mph / 25
+  for (let i = 0; i < 3; i++) if (mph < (b[i + 1] ?? 0)) return i + 1 + (mph - (b[i] ?? 0)) / 10
+  return 4 + Math.min(0.999, (mph - 55) / 10)
+}
+
 async function waitForHeatmap(page: Page) {
   await page.waitForFunction(() => (window.__wtr?.heatUpdates ?? 0) > 0, null, { timeout: 90_000 })
 }
@@ -42,7 +91,7 @@ function debug(page: Page): Promise<DebugInfo> {
     return {
       heatUpdates: d?.heatUpdates ?? 0,
       lastHeatHour: d?.lastHeatHour ?? -1,
-      lastHeatFeatures: d?.lastHeatFeatures ?? 0,
+      lastHeatPixels: d?.lastHeatPixels ?? 0,
     }
   })
 }
@@ -238,11 +287,13 @@ test.describe('forecast heatmap', () => {
     await page.waitForTimeout(800)
     expect((await debug(page)).lastHeatHour).toBe(paused)
 
-    await page.getByRole('radio', { name: 'Wind' }).click()
-    await expect(page.locator('.legend-note')).toHaveText('Heatmap: wind in mph')
-    await expect(page.locator('.legend-limit').first()).toHaveText('≥25')
-    await page.getByRole('radio', { name: 'Snow' }).click()
-    await expect(page.locator('.legend-note')).toHaveText('Heatmap: snow in in/hr')
+    await page.getByRole('radio', { name: 'Wind', exact: true }).click()
+    const scale = page.getByTestId('heat-scale')
+    await expect(scale.locator('.legend-note')).toHaveText('Heatmap: wind (mph)')
+    await expect(scale.getByRole('listitem')).toHaveText(['0', '25', '35', '45', '55'])
+    await page.getByRole('radio', { name: 'Snow', exact: true }).click()
+    await expect(scale.locator('.legend-note')).toHaveText('Heatmap: snow (in/hr)')
+    await expect(scale.getByRole('listitem')).toHaveText(['0', '0.5', '1.0', '2.0', '>3.0'])
     await page.getByTestId('hour-slider').fill('12')
     await page.waitForTimeout(800)
     await page.screenshot({ path: `${SHOTS}/desktop-heatmap-snow.png` })
@@ -261,6 +312,125 @@ test.describe('forecast heatmap', () => {
     ).toBeGreaterThan(50)
     await page.getByTestId('hour-slider').fill('40')
     await expect(truck).toHaveAttribute('data-status', 'arrived')
+  })
+})
+
+test.describe('what-if storm (simulated weather)', () => {
+  test('a windstorm on the fastest route changes the plan and is clearly labelled', async ({
+    page,
+  }) => {
+    const { plan, heat } = await planWhatIf(page, 'Windstorm')
+    expect(plan.scenario.kind).toBe('wind')
+    expect(heat.scenario).toEqual(plan.scenario)
+    await expect(page.getByTestId('sim-banner').first()).toContainText('Simulated weather')
+    await expect(page.locator('.sim-banner[data-compact="true"]')).toBeVisible()
+
+    // The storm sits on Route A's midpoint at its ETA: A must carry No Travel/Severe miles,
+    // and the recommendation explains the trade-off instead of picking the fastest.
+    const analysis = plan.analyses['25']
+    const aMiles = analysis?.routes.A?.summary.miles_by_level ?? {}
+    expect((aMiles.no_travel ?? 0) + (aMiles.severe ?? 0)).toBeGreaterThan(0)
+    expect(analysis?.recommendation.route_id).not.toBe('A')
+    await expect(page.getByTestId('recommendation-summary')).toHaveText(
+      /has the least weather risk|is both the lowest-risk/,
+    )
+
+    // The rendered field encodes the forecast value: at every grid node the
+    // interpolated score equals that node's wind score, including No Travel ones.
+    await page.getByRole('radio', { name: 'Wind', exact: true }).click()
+    const peakHour = Math.round(
+      (Date.parse(plan.scenario.peak_time) - Date.parse(heat.times[0] ?? '')) / 3_600_000,
+    )
+    await page.getByTestId('hour-slider').fill(String(peakHour))
+    await expect.poll(async () => (await debug(page)).lastHeatHour).toBe(peakHour)
+    const row = heat.wind_mph[peakHour] ?? []
+    const nodes = heat.points
+      .map((p, i) => ({ p, mph: row[i] ?? null }))
+      .filter((n): n is { p: [number, number]; mph: number } => n.mph !== null)
+      .sort((a, b) => b.mph - a.mph)
+    expect(nodes[0]?.mph ?? 0).toBeGreaterThanOrEqual(55)
+    const probes = [nodes[0], nodes[Math.floor(nodes.length / 3)], nodes.at(-1)]
+    for (const n of probes) {
+      if (!n) continue
+      const shown = await page.evaluate(
+        ([lon, lat]) => window.__wtr?.heatSample?.(lon, lat) ?? -1,
+        n.p,
+      )
+      expect(shown).toBeCloseTo(windScore(n.mph), 2)
+    }
+    const centre = await page.evaluate(([lon, lat]) => window.__wtr?.heatSample?.(lon, lat) ?? -1, [
+      plan.scenario.lon,
+      plan.scenario.lat,
+    ] as const)
+    expect(centre).toBeGreaterThanOrEqual(4) // No Travel at the core
+
+    const info = await page.evaluate(() => ({
+      ms: window.__wtr?.heatBuildMs ?? -1,
+      size: window.__wtr?.heatSize ?? [0, 0],
+    }))
+    console.log(`heat raster: ${info.size[0]}×${info.size[1]} px built in ${info.ms.toFixed(0)} ms`)
+    await page.waitForTimeout(1200)
+    await page.screenshot({ path: `${SHOTS}/desktop-whatif-windstorm.png` })
+
+    // Zoomed in, the field stays continuous (no grid cells) around the core.
+    await page.evaluate(
+      ([lon, lat]) =>
+        (window.__wtr?.map as { jumpTo(o: unknown): void }).jumpTo({ center: [lon, lat], zoom: 7 }),
+      [plan.scenario.lon, plan.scenario.lat] as const,
+    )
+    await page.waitForTimeout(2000)
+    await page.screenshot({ path: `${SHOTS}/desktop-heatmap-zoom.png` })
+  })
+
+  test('a blizzard shows on the snow layer', async ({ page }) => {
+    const { plan } = await planWhatIf(page, 'Blizzard')
+    expect(plan.scenario.kind).toBe('snow')
+    await waitForHeatmap(page)
+    await page.getByRole('radio', { name: 'Snow', exact: true }).click()
+    const peakHour = Math.round(
+      (Date.parse(plan.scenario.peak_time) - Date.parse(plan.request.departure)) / 3_600_000,
+    )
+    await page.getByTestId('hour-slider').fill(String(Math.max(0, peakHour)))
+    await expect.poll(async () => (await debug(page)).lastHeatHour).toBe(Math.max(0, peakHour))
+    const centre = await page.evaluate(([lon, lat]) => window.__wtr?.heatSample?.(lon, lat) ?? -1, [
+      plan.scenario.lon,
+      plan.scenario.lat,
+    ] as const)
+    expect(centre).toBeGreaterThanOrEqual(3)
+    await page.waitForTimeout(1200)
+    await page.screenshot({ path: `${SHOTS}/desktop-whatif-blizzard.png` })
+  })
+})
+
+test.describe('degraded mode', () => {
+  test('a failed corridor forecast keeps the plan and can be retried', async ({ page }) => {
+    let failures = 0
+    await page.route('**/api/heatmap', async (route) => {
+      if (failures++ === 0) {
+        await route.fulfill({
+          status: 502,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            error: 'upstream_unavailable',
+            detail: 'Open-Meteo is unavailable right now (rate limited). Please try again.',
+          }),
+        })
+      } else {
+        await route.continue()
+      }
+    })
+    await planDallasDenver(page)
+    const note = page.locator('.timeline-note-error')
+    await expect(note).toContainText('Corridor heatmap unavailable')
+    await expect(note).toContainText(
+      'Routes, checkpoints and the recommendation above are complete',
+    )
+    // The plan itself is fully usable.
+    await expect(page.locator('[data-testid^="route-card-"]')).toHaveCount(3)
+    await expect.poll(() => checkpointCount(page)).toBeGreaterThan(0)
+    await note.getByRole('button', { name: 'Retry' }).click()
+    await waitForHeatmap(page)
+    await expect(note).toBeHidden()
   })
 })
 

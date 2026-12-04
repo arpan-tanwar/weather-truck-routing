@@ -88,12 +88,28 @@ export interface Recommendation {
   ranking: string[]
   decided_by: Criterion | null
   comparisons: Comparison[]
+  /** One sentence on how risk and travel time decided it (e.g. all routes tie on risk). */
+  summary: string
 }
 
 export interface IntervalAnalysis {
   interval_miles: number
   recommendation: Recommendation
   routes: Record<string, { summary: RouteSummary; checkpoints: Checkpoint[] }>
+}
+
+export type ScenarioKind = 'wind' | 'rain' | 'snow'
+
+/** A synthetic storm overlaid on the real forecast (what-if mode). */
+export interface Scenario {
+  kind: ScenarioKind
+  label: string
+  lon: number
+  lat: number
+  peak_time: string
+  radius_km: number
+  peak: number
+  unit: string
 }
 
 export interface PlanResponse {
@@ -108,12 +124,16 @@ export interface PlanResponse {
   analyses: Record<string, IntervalAnalysis>
   corridor: LonLat[][]
   thresholds: Thresholds
+  /** Present only in what-if mode: the weather in this plan is partly simulated. */
+  scenario: Scenario | null
   warnings: string[]
-  stats: { weather_points: number; elapsed_ms?: number }
+  stats: { weather_points: number; stale_points?: number; elapsed_ms?: number }
 }
 
 export interface HeatmapResponse {
   points: LonLat[]
+  /** Nodes lie on a regular lon/lat lattice with these steps (degrees). */
+  grid: { lon_step: number; lat_step: number }
   spacing_km: number
   buffer_km: number
   times: string[]
@@ -122,6 +142,8 @@ export interface HeatmapResponse {
   snow_in_hr: Array<Array<number | null>>
   risk: Array<Array<number | null>>
   thresholds: Thresholds
+  scenario: Scenario | null
+  warnings: string[]
 }
 
 export interface PlanRequest {
@@ -130,6 +152,8 @@ export interface PlanRequest {
   destination: Place | string
   departure: string
   load_weight_lb: number
+  /** What-if storm to overlay on the real forecast; omit for real weather only. */
+  scenario?: ScenarioKind | null
 }
 
 export interface ApiErrorBody {

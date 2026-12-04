@@ -1,11 +1,4 @@
-import type {
-  ApiErrorBody,
-  HeatmapResponse,
-  LonLat,
-  Place,
-  PlanRequest,
-  PlanResponse,
-} from './types'
+import type { ApiErrorBody, HeatmapResponse, Place, PlanRequest, PlanResponse } from './types'
 
 const BASE = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/$/, '')
 
@@ -88,15 +81,17 @@ export function planTrip(req: PlanRequest, signal?: AbortSignal): Promise<PlanRe
   })
 }
 
-export function fetchHeatmap(
-  lines: LonLat[][],
-  departure: string,
-  loadWeightLb: number,
-  signal?: AbortSignal,
-): Promise<HeatmapResponse> {
+/** The corridor forecast for a plan: same lines, departure, load and (if any) storm. */
+export function fetchHeatmap(plan: PlanResponse, signal?: AbortSignal): Promise<HeatmapResponse> {
+  const body = {
+    lines: plan.corridor,
+    departure: plan.request.departure,
+    load_weight_lb: plan.request.load_weight_lb,
+    scenario: plan.scenario,
+  }
   return request<HeatmapResponse>('/api/heatmap', {
     method: 'POST',
-    body: JSON.stringify({ lines, departure, load_weight_lb: loadWeightLb }),
+    body: JSON.stringify(body),
     signal,
   })
 }

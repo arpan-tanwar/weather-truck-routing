@@ -143,6 +143,12 @@ button {
   background: var(--bg);
 }
 
+/* MapLibre's stylesheet arrives with the lazily loaded map chunk, after this one,
+   and sets .maplibregl-map { position: relative }; keep the map full-bleed. */
+.map-area > .map {
+  position: absolute;
+}
+
 .panel {
   position: absolute;
   top: var(--gap);
@@ -606,6 +612,101 @@ input[type='number'] {
   padding: 4px 0 4px 10px;
 }
 
+/* What-if storm (demo mode) ------------------------------------------------ */
+.whatif {
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius-md);
+  padding: 0 12px;
+}
+
+.whatif[data-active='true'] {
+  border-style: solid;
+  border-color: color-mix(in srgb, var(--risk-moderate) 70%, transparent);
+  background: color-mix(in srgb, var(--risk-moderate) 7%, transparent);
+}
+
+.whatif summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  cursor: pointer;
+  font-size: 0.86rem;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.whatif summary:hover,
+.whatif[open] summary {
+  color: var(--text);
+}
+
+.whatif-on {
+  margin-left: auto;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--risk-moderate);
+  color: #2b2100;
+  font-size: 0.74rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.whatif .hint {
+  margin: 0 0 10px;
+}
+
+.whatif-options {
+  display: flex;
+  margin-bottom: 12px;
+}
+
+.whatif-options .segment {
+  flex: 1;
+}
+
+/* Hazard-striped edge: impossible to mistake simulated results for real ones. */
+.sim-banner {
+  display: grid;
+  gap: 2px;
+  padding: 10px 12px 10px 18px;
+  border-radius: var(--radius-md);
+  font-size: 0.86rem;
+  color: var(--text);
+  background:
+    repeating-linear-gradient(-45deg, var(--risk-moderate) 0 6px, #2b2100 6px 12px) left / 7px 100%
+      no-repeat,
+    color-mix(in srgb, var(--risk-moderate) 14%, var(--raised));
+  border: 1px solid color-mix(in srgb, var(--risk-moderate) 60%, transparent);
+}
+
+.sim-banner strong {
+  font-family: var(--font-display);
+  font-size: 0.82rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--risk-moderate);
+}
+
+:root[data-theme='light'] .sim-banner strong {
+  color: #8a6400;
+}
+
+.sim-banner[data-compact='true'] {
+  position: absolute;
+  z-index: 2;
+  top: var(--gap);
+  left: calc(var(--panel-w) + var(--gap) * 2);
+  max-width: 340px;
+  box-shadow: var(--shadow);
+  background:
+    repeating-linear-gradient(-45deg, var(--risk-moderate) 0 6px, #2b2100 6px 12px) left / 7px 100%
+      no-repeat,
+    var(--map-overlay);
+  backdrop-filter: blur(10px);
+}
+
 /* ---------------------------------------------------------------------------
    Results
 --------------------------------------------------------------------------- */
@@ -698,6 +799,12 @@ input[type='number'] {
 .rec-sub {
   color: var(--text-muted);
   margin-top: 2px;
+}
+
+.rec-summary {
+  margin-top: 8px;
+  font-size: 0.92rem;
+  font-weight: 500;
 }
 
 .rec-reasons {
@@ -1007,16 +1114,54 @@ input[type='number'] {
   font-weight: 600;
 }
 
-.legend-limit {
-  grid-column: 2;
-  color: var(--text-faint);
-  font-size: 0.74rem;
-}
-
 .legend-note {
   margin-top: 6px;
   color: var(--text-muted);
   font-size: 0.76rem;
+}
+
+.heat-scale {
+  margin: 8px 0 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.heat-scale .legend-note {
+  margin: 0 0 5px;
+}
+
+.heat-bar {
+  height: 10px;
+  border-radius: 3px;
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.heat-ticks {
+  position: relative;
+  height: 15px;
+  margin: 3px 0 0;
+  padding: 0;
+  list-style: none;
+  color: var(--text-faint);
+  font-size: 0.7rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.heat-ticks li {
+  position: absolute;
+  top: 0;
+  translate: -50% 0;
+  white-space: nowrap;
+}
+
+.heat-ticks li:first-child {
+  translate: 0 0;
+}
+
+.heat-ticks-bands li,
+.heat-ticks-bands li:first-child {
+  translate: -50% 0;
+  color: var(--text-muted);
 }
 
 .timeline {
@@ -1224,6 +1369,27 @@ input[type='number'] {
   margin-top: 4px;
 }
 
+.timeline-note-error {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  color: var(--text);
+}
+
+.timeline-note-error::before {
+  content: '';
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--risk-high);
+  translate: 0 -1px;
+}
+
+.map-loading {
+  background: var(--bg);
+}
+
 .truck-marker {
   display: grid;
   place-items: center;
@@ -1372,9 +1538,6 @@ input[type='number'] {
   :root {
     --panel-w: 380px;
   }
-  .legend-limit {
-    display: none;
-  }
   .timeline-top {
     gap: 10px;
   }
@@ -1451,6 +1614,20 @@ input[type='number'] {
     display: none;
   }
 
+  .heat-scale {
+    margin-top: 6px;
+    padding-top: 6px;
+  }
+
+  .sim-banner[data-compact='true'] {
+    top: 8px;
+    left: auto;
+    right: 8px;
+    max-width: 46%;
+    padding: 6px 8px 6px 14px;
+    font-size: 0.74rem;
+  }
+
   .legend-label {
     font-size: 0.72rem;
   }
@@ -1460,7 +1637,8 @@ input[type='number'] {
   .form-row {
     grid-template-columns: 1fr;
   }
-  .legend-label {
+  .legend-label,
+  .heat-ticks-bands {
     display: none;
   }
   .route-stats dd {

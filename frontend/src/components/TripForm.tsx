@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { Place, PlanRequest } from '../api/types'
+import type { Place, PlanRequest, ScenarioKind } from '../api/types'
 import { formatWeight, nextHour, toDateTimeLocal } from '../lib/format'
 import { PlaceInput, type PlaceValue } from './PlaceInput'
 
@@ -28,6 +28,14 @@ const EXAMPLE = {
 }
 
 const LOAD_PRESETS = [18_000, 34_000, 44_000]
+
+/** What-if storms (backend: routing/domain/scenario.py). Off = real forecast only. */
+const SCENARIOS: ReadonlyArray<{ id: ScenarioKind | 'off'; label: string; title: string }> = [
+  { id: 'off', label: 'Off', title: 'Real forecast only' },
+  { id: 'wind', label: 'Windstorm', title: 'High-wind front, 62 mph core' },
+  { id: 'rain', label: 'Downpour', title: 'Thunderstorm line, 1.3 in/hr core' },
+  { id: 'snow', label: 'Blizzard', title: 'Blizzard, 3.5 in/hr core' },
+]
 const MAX_LOAD = 100_000
 const MAX_DAYS_AHEAD = 10
 
@@ -45,6 +53,7 @@ export function TripForm({ busy, onSubmit, search, now = () => new Date() }: Pro
   const [destination, setDestination] = useState<PlaceValue>(empty)
   const [departure, setDeparture] = useState(() => toDateTimeLocal(nextHour(now())))
   const [load, setLoad] = useState('34000')
+  const [scenario, setScenario] = useState<ScenarioKind | 'off'>('off')
   const [error, setError] = useState<string | null>(null)
 
   const loadNumber = Number(load)
@@ -75,6 +84,7 @@ export function TripForm({ busy, onSubmit, search, now = () => new Date() }: Pro
       destination: destination.place ?? destination.text.trim(),
       departure: new Date(departure).toISOString(),
       load_weight_lb: loadNumber,
+      ...(scenario !== 'off' && { scenario }),
     })
   }
 
@@ -183,6 +193,41 @@ export function TripForm({ busy, onSubmit, search, now = () => new Date() }: Pro
           ? loadHint(loadNumber)
           : `Weight must be between 0 and ${formatWeight(MAX_LOAD)}.`}
       </p>
+
+      <details className="whatif" data-active={scenario !== 'off'}>
+        <summary>
+          What-if: simulate a storm
+          {scenario !== 'off' && (
+            <span className="whatif-on">{SCENARIOS.find((o) => o.id === scenario)?.label} on</span>
+          )}
+        </summary>
+        <p className="hint" id="whatif-hint">
+          Calm day, all routes Low? Overlay a synthetic storm on the real forecast to see the risk
+          rules at work. It is centred where the fastest route is halfway, at the hour the truck
+          gets there; everything else is computed exactly as with real weather, and results are
+          marked as simulated.
+        </p>
+        <div
+          className="segmented whatif-options"
+          role="radiogroup"
+          aria-label="Simulated storm"
+          aria-describedby="whatif-hint"
+        >
+          {SCENARIOS.map((o) => (
+            <button
+              key={o.id}
+              type="button"
+              role="radio"
+              aria-checked={scenario === o.id}
+              className="segment"
+              title={o.title}
+              onClick={() => setScenario(o.id)}
+            >
+              {o.label}
+            </button>
+          ))}
+        </div>
+      </details>
 
       {error && (
         <p className="form-error" role="alert">

@@ -111,6 +111,8 @@ export function makePlan(): PlanResponse {
           text: 'Fewer Severe miles than Route A: 0.0 mi vs 25.0 mi',
         },
       ],
+      summary:
+        'Route B has the least weather risk. It takes 0h 30m longer than the fastest route (A), and the risk rules rank safety before time.',
     },
     routes: {
       A: {
@@ -140,6 +142,7 @@ export function makePlan(): PlanResponse {
     analyses: { '10': analysis(10), '25': analysis(25), '50': analysis(50) },
     corridor: routes.map((r) => r.geometry),
     thresholds: THRESHOLDS,
+    scenario: null,
     warnings: [],
     stats: { weather_points: 42 },
   }
@@ -155,6 +158,7 @@ export function makeHeatmap(): HeatmapResponse {
       [-99, 35],
       [-98, 35],
     ],
+    grid: { lon_step: 1, lat_step: 1 },
     spacing_km: 20,
     buffer_km: 25,
     times,
@@ -164,5 +168,7 @@ export function makeHeatmap(): HeatmapResponse {
     snow_in_hr: times.map(() => [0, 0, null]),
     risk: times.map((_, h) => [0, h < 24 ? 3 : 2, null]),
     thresholds: THRESHOLDS,
+    scenario: null,
+    warnings: [],
   }
 }

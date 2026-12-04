@@ -7,6 +7,7 @@ import { hourStore } from '../lib/hourStore'
 import { makeCheckpoints, makePlan } from '../test/fixtures'
 import { CheckpointList } from './CheckpointList'
 import { ForecastTimeline } from './ForecastTimeline'
+import { Legend } from './Legend'
 import { LoadingState } from './LoadingState'
 import { PlaceInput, type PlaceValue } from './PlaceInput'
 import { Results } from './Results'
@@ -325,5 +326,129 @@ describe('ForecastTimeline', () => {
     const paused = hourStore.get()
     await new Promise((r) => setTimeout(r, 500))
     expect(hourStore.get()).toBe(paused)
+  })
+})
+
+describe('what-if storm', () => {
+  it('sends real weather by default and the chosen storm when switched on', async () => {
+    const onSubmit = vi.fn()
+    render(<TripForm busy={false} onSubmit={onSubmit} now={() => NOW} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Try Dallas to Denver' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Plan routes' }))
+    expect(onSubmit.mock.calls[0]?.[0]).not.toHaveProperty('scenario')
+
+    await userEvent.click(screen.getByText('What-if: simulate a storm'))
+    const group = screen.getByRole('radiogroup', { name: 'Simulated storm' })
+    expect(within(group).getByRole('radio', { name: 'Off' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    )
+    await userEvent.click(within(group).getByRole('radio', { name: 'Blizzard' }))
+    expect(screen.getByText('Blizzard on')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Plan routes' }))
+    expect(onSubmit.mock.calls[1]?.[0].scenario).toBe('snow')
+  })
+
+  it('marks a simulated plan unmistakably and does not repeat the warning', () => {
+    const plan = makePlan()
+    plan.scenario = {
+      kind: 'wind',
+      label: 'High-wind front',
+      lon: -98,
+      lat: 35,
+      peak_time: '2030-01-01T14:00:00Z',
+      radius_km: 60,
+      peak: 62,
+      unit: 'mph',
+    }
+    plan.warnings = ['Simulated weather: a synthetic high-wind front is overlaid…', 'Other note']
+    render(
+      <Results
+        plan={plan}
+        interval={25}
+        onIntervalChange={vi.fn()}
+        selectedRouteId="B"
+        onSelectRoute={vi.fn()}
+        onFocusCheckpoint={vi.fn()}
+      />,
+    )
+    const banner = screen.getByTestId('sim-banner')
+    expect(banner).toHaveTextContent('Simulated weather')
+    expect(banner).toHaveTextContent('62 mph at its core')
+    expect(screen.queryByText(/^Simulated weather: a synthetic/)).not.toBeInTheDocument()
+    expect(screen.getByText('Other note')).toBeInTheDocument()
+  })
+})
+
+describe('recommendation summary', () => {
+  it('says when every route ties on risk and time decides', () => {
+    const plan = makePlan()
+    const rec = plan.analyses['25']?.recommendation
+    if (rec) rec.summary = 'All routes are Low risk, so the fastest one is recommended.'
+    render(
+      <Results
+        plan={plan}
+        interval={25}
+        onIntervalChange={vi.fn()}
+        selectedRouteId="B"
+        onSelectRoute={vi.fn()}
+        onFocusCheckpoint={vi.fn()}
+      />,
+    )
+    expect(screen.getByTestId('recommendation-summary')).toHaveTextContent(
+      'All routes are Low risk, so the fastest one is recommended.',
+    )
+  })
+})
+
+describe('Legend', () => {
+  it('maps the heat colours to unit thresholds for each metric', () => {
+    const plan = makePlan()
+    const { rerender } = render(<Legend metric="wind" thresholds={plan.thresholds} heatVisible />)
+    const scale = screen.getByTestId('heat-scale')
+    expect(scale).toHaveTextContent('Heatmap: wind (mph)')
+    expect(
+      within(scale)
+        .getAllByRole('listitem')
+        .map((li) => li.textContent),
+    ).toEqual(['0', '25', '35', '45', '55'])
+    rerender(<Legend metric="rain" thresholds={plan.thresholds} heatVisible />)
+    expect(
+      within(screen.getByTestId('heat-scale')).getAllByRole('listitem').at(-1),
+    ).toHaveTextContent('>1.0')
+    rerender(<Legend metric="risk" thresholds={plan.thresholds} heatVisible />)
+    expect(screen.getByTestId('heat-scale')).toHaveTextContent('Heatmap: risk with your load')
+    rerender(<Legend metric="risk" thresholds={plan.thresholds} heatVisible={false} />)
+    expect(screen.queryByTestId('heat-scale')).not.toBeInTheDocument()
+  })
+})
+
+describe('heatmap failure', () => {
+  it('keeps the plan usable and offers a retry', async () => {
+    const onRetry = vi.fn()
+    const plan = makePlan()
+    render(
+      <ForecastTimeline
+        departure={plan.request.departure}
+        checkpoints={plan.analyses['50']?.routes.A?.checkpoints ?? []}
+        metric="risk"
+        onMetricChange={vi.fn()}
+        heatVisible
+        onHeatVisibleChange={vi.fn()}
+        heatStatus="error"
+        heatMessage="Open-Meteo is unavailable right now (rate limited)."
+        onRetryHeat={onRetry}
+        routeId="A"
+      />,
+    )
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Corridor heatmap unavailable: Open-Meteo is unavailable right now (rate limited).',
+    )
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Routes, checkpoints and the recommendation',
+    )
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(onRetry).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId('hour-slider')).toBeEnabled()
   })
 })

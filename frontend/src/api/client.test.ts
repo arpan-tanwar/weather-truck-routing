@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { makePlan } from '../test/fixtures'
 import { ApiError, describeError, fetchHeatmap, planTrip, searchPlaces } from './client'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -64,9 +65,34 @@ describe('requests', () => {
 
   it('survives non-JSON error bodies', async () => {
     mockFetch(500, '<html>oops</html>')
-    const err = await fetchHeatmap([], 'x', 1).catch((e: unknown) => e)
+    const err = await fetchHeatmap(makePlan()).catch((e: unknown) => e)
     expect(err).toBeInstanceOf(ApiError)
     expect((err as ApiError).status).toBe(500)
+  })
+
+  it('asks for the heatmap of exactly the planned trip, storm included', async () => {
+    const fetchMock = mockFetch(200, {})
+    const plan = makePlan()
+    plan.scenario = {
+      kind: 'snow',
+      label: 'Blizzard',
+      lon: -98,
+      lat: 35,
+      peak_time: '2030-01-01T14:00:00Z',
+      radius_km: 60,
+      peak: 3.5,
+      unit: 'in/hr',
+    }
+    await fetchHeatmap(plan)
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe('/api/heatmap')
+    const sent = JSON.parse(String(init.body)) as Record<string, unknown>
+    expect(sent).toEqual({
+      lines: plan.corridor,
+      departure: plan.request.departure,
+      load_weight_lb: 34000,
+      scenario: plan.scenario,
+    })
   })
 
   it('maps network failures to status 0', async () => {

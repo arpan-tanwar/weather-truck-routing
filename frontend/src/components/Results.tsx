@@ -1,4 +1,4 @@
-import type { Checkpoint, IntervalAnalysis, PlanResponse } from '../api/types'
+import type { Checkpoint, IntervalAnalysis, PlanResponse, Scenario } from '../api/types'
 import { INTERVALS, routeColor, type Interval } from '../lib/routes'
 import { RouteCard } from './RouteCard'
 
@@ -28,10 +28,9 @@ function Recommendation({ analysis, plan }: { analysis: IntervalAnalysis; plan: 
       <h2 id="rec-title" className="rec-title" data-testid="recommendation-title">
         {summary.drivable ? `Take Route ${route.id}` : 'No route is safe at this departure'}
       </h2>
-      <p className="rec-sub">
-        {summary.drivable
-          ? route.name
-          : `Every option crosses No Travel conditions. Route ${route.id} has the fewest; consider leaving later.`}
+      {summary.drivable && <p className="rec-sub">{route.name}</p>}
+      <p className="rec-summary" data-testid="recommendation-summary">
+        {rec.summary}
       </p>
       {reasons.length > 0 && (
         <ul className="rec-reasons">
@@ -44,6 +43,26 @@ function Recommendation({ analysis, plan }: { analysis: IntervalAnalysis; plan: 
         <p className="rec-sub">Some routes tie on every criterion; the faster listing wins.</p>
       )}
     </section>
+  )
+}
+
+/** Unmissable marker that the weather in this plan is partly synthetic. */
+export function SimulatedBanner({
+  scenario,
+  compact = false,
+}: {
+  scenario: Scenario
+  compact?: boolean
+}) {
+  return (
+    <div className="sim-banner" data-compact={compact} role="note" data-testid="sim-banner">
+      <strong>Simulated weather</strong>
+      <span>
+        {compact
+          ? `${scenario.label} overlaid on the real forecast`
+          : `A synthetic ${scenario.label.toLowerCase()} (${scenario.peak} ${scenario.unit} at its core) is overlaid on the real forecast to demonstrate the risk rules. Not for dispatch.`}
+      </span>
+    </div>
   )
 }
 
@@ -84,13 +103,17 @@ export function Results({
         </div>
       </div>
 
+      {plan.scenario && <SimulatedBanner scenario={plan.scenario} />}
+
       <Recommendation analysis={analysis} plan={plan} />
 
-      {plan.warnings.map((w) => (
-        <p key={w} className="notice" role="status">
-          {w}
-        </p>
-      ))}
+      {plan.warnings
+        .filter((w) => !(plan.scenario && w.startsWith('Simulated weather')))
+        .map((w) => (
+          <p key={w} className="notice" role="status">
+            {w}
+          </p>
+        ))}
 
       <div className="route-list" aria-label="Route options">
         {ordered.map((route) => {

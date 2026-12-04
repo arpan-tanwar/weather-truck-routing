@@ -16,6 +16,9 @@ interface Props {
   heatVisible: boolean
   onHeatVisibleChange: (v: boolean) => void
   heatStatus: 'idle' | 'loading' | 'success' | 'error'
+  /** Why the corridor forecast failed, or a notice about it (e.g. stale data). */
+  heatMessage?: string | null
+  onRetryHeat?: () => void
   routeId: string
 }
 
@@ -65,6 +68,8 @@ function ForecastTimelineImpl({
   heatVisible,
   onHeatVisibleChange,
   heatStatus,
+  heatMessage,
+  onRetryHeat,
   routeId,
 }: Props) {
   const times = useMemo(() => hourTimes(departure), [departure])
@@ -190,7 +195,22 @@ function ForecastTimelineImpl({
         <p className="timeline-note">Loading the 48-hour corridor forecast…</p>
       )}
       {heatStatus === 'error' && (
-        <p className="timeline-note">The corridor forecast is unavailable right now.</p>
+        <p className="timeline-note timeline-note-error" role="status">
+          <span>
+            Corridor heatmap unavailable{heatMessage ? `: ${heatMessage}` : '.'} Routes, checkpoints
+            and the recommendation above are complete.
+          </span>
+          {onRetryHeat && (
+            <button type="button" className="text-button" onClick={onRetryHeat}>
+              Retry
+            </button>
+          )}
+        </p>
+      )}
+      {heatStatus === 'success' && heatMessage && (
+        <p className="timeline-note" role="status">
+          {heatMessage}
+        </p>
       )}
     </section>
   )

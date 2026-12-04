@@ -42,47 +42,11 @@ export function usePlanner() {
     [],
   )
 
-  const submit = useCallback(async (req: PlanRequest) => {
-    controller.current?.abort()
-    clearTimers()
-    const ctrl = new AbortController()
-    controller.current = ctrl
-
-    setPlan({ status: 'loading', stage: 0 })
-    setHeat({ status: 'idle' })
-    PLAN_STAGES.forEach((stage, i) => {
-      if (i === 0) return
-      timers.current.push(
-        window.setTimeout(() => setPlan({ status: 'loading', stage: i }), stage.afterMs),
-      )
-    })
-
-    let result: PlanResponse
-    try {
-      result = await planTrip(req, ctrl.signal)
-    } catch (err) {
-      if ((err as Error).name === 'AbortError') return
-      clearTimers()
-      setPlan({
-        status: 'error',
-        message: err instanceof ApiError ? err.message : 'Something went wrong planning this trip.',
-        previous: lastPlan.current,
-      })
-      return
-    }
-    clearTimers()
-    lastPlan.current = result
-    setPlan({ status: 'success', plan: result })
-
-    // Heatmap loads after the routes so the map is useful immediately.
+  /** Fetch the corridor forecast; a failure leaves routes and checkpoints untouched. */
+  const loadHeat = useCallback(async (result: PlanResponse, signal: AbortSignal) => {
     setHeat({ status: 'loading' })
     try {
-      const data = await fetchHeatmap(
-        result.corridor,
-        result.request.departure,
-        result.request.load_weight_lb,
-        ctrl.signal,
-      )
+      const data = await fetchHeatmap(result, signal)
       setHeat({ status: 'success', data })
     } catch (err) {
       if ((err as Error).name === 'AbortError') return
@@ -93,5 +57,52 @@ export function usePlanner() {
     }
   }, [])
 
-  return { plan, heat, submit }
+  const submit = useCallback(
+    async (req: PlanRequest) => {
+      controller.current?.abort()
+      clearTimers()
+      const ctrl = new AbortController()
+      controller.current = ctrl
+
+      setPlan({ status: 'loading', stage: 0 })
+      setHeat({ status: 'idle' })
+      PLAN_STAGES.forEach((stage, i) => {
+        if (i === 0) return
+        timers.current.push(
+          window.setTimeout(() => setPlan({ status: 'loading', stage: i }), stage.afterMs),
+        )
+      })
+
+      let result: PlanResponse
+      try {
+        result = await planTrip(req, ctrl.signal)
+      } catch (err) {
+        if ((err as Error).name === 'AbortError') return
+        clearTimers()
+        setPlan({
+          status: 'error',
+          message:
+            err instanceof ApiError ? err.message : 'Something went wrong planning this trip.',
+          previous: lastPlan.current,
+        })
+        return
+      }
+      clearTimers()
+      lastPlan.current = result
+      setPlan({ status: 'success', plan: result })
+
+      // Heatmap loads after the routes so the map is useful immediately.
+      await loadHeat(result, ctrl.signal)
+    },
+    [loadHeat],
+  )
+
+  /** Ask for the corridor forecast again (after a failure), keeping the plan as is. */
+  const retryHeat = useCallback(() => {
+    const current = lastPlan.current
+    const ctrl = controller.current
+    if (current && ctrl && !ctrl.signal.aborted) void loadHeat(current, ctrl.signal)
+  }, [loadHeat])
+
+  return { plan, heat, submit, retryHeat }
 }

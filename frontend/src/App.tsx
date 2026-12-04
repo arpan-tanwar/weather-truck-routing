@@ -1,16 +1,21 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
 import type { Checkpoint, Place, PlanResponse } from './api/types'
 import { ForecastTimeline } from './components/ForecastTimeline'
 import { Legend } from './components/Legend'
 import { LoadingState } from './components/LoadingState'
-import { Results } from './components/Results'
+import { Results, SimulatedBanner } from './components/Results'
 import type { Interval } from './lib/routes'
 import { TripForm } from './components/TripForm'
 import { usePlanner } from './hooks/usePlanner'
 import { hourStore } from './lib/hourStore'
 import type { HeatMetric } from './lib/risk'
 import type { Theme } from './map/layers'
-import { MapView, type FocusRequest } from './map/MapView'
+import type { FocusRequest } from './map/MapView'
+
+// MapLibre is ~1 MB of JavaScript: load it as its own chunk, started right away,
+// so the trip form renders and becomes usable before the map has been parsed.
+const mapModule = import('./map/MapView')
+const MapView = lazy(() => mapModule.then((m) => ({ default: m.MapView })))
 
 const THEME_KEY = 'wtr-theme'
 
@@ -29,7 +34,7 @@ interface Props {
 }
 
 export default function App({ search }: Props) {
-  const { plan: planState, heat, submit } = usePlanner()
+  const { plan: planState, heat, submit, retryHeat } = usePlanner()
   const [interval, setSampleInterval] = useState<Interval>(25)
   const [selectedRouteId, setSelectedRouteId] = useState('A')
   const [metric, setMetric] = useState<HeatMetric>('risk')
@@ -74,22 +79,26 @@ export default function App({ search }: Props) {
   }, [])
 
   const heatmap = heat.status === 'success' ? heat.data : null
+  const heatMessage = heat.status === 'error' ? heat.message : heatmap?.warnings.join(' ') || null
   const loading = planState.status === 'loading'
 
   return (
     <div className="app" data-has-plan={Boolean(plan)}>
       <div className="map-area">
-        <MapView
-          plan={plan}
-          selectedRouteId={selectedRouteId}
-          checkpoints={checkpoints}
-          onSelectRoute={setSelectedRouteId}
-          heatmap={heatmap}
-          metric={metric}
-          heatVisible={heatVisible}
-          theme={theme}
-          focus={focus}
-        />
+        <Suspense fallback={<div className="map map-loading" aria-hidden="true" />}>
+          <MapView
+            plan={plan}
+            selectedRouteId={selectedRouteId}
+            checkpoints={checkpoints}
+            onSelectRoute={setSelectedRouteId}
+            heatmap={heatmap}
+            metric={metric}
+            heatVisible={heatVisible}
+            theme={theme}
+            focus={focus}
+          />
+        </Suspense>
+        {plan?.scenario && <SimulatedBanner scenario={plan.scenario} compact />}
         <Legend
           metric={metric}
           thresholds={plan?.thresholds ?? null}
@@ -104,6 +113,8 @@ export default function App({ search }: Props) {
             heatVisible={heatVisible}
             onHeatVisibleChange={setHeatVisible}
             heatStatus={heat.status}
+            heatMessage={heatMessage}
+            onRetryHeat={retryHeat}
             routeId={selectedRouteId}
           />
         )}
