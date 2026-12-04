@@ -25,7 +25,7 @@ COMPARISON_PHRASES = {
     "severe_miles": "Fewer Severe miles",
     "high_miles": "Fewer High miles",
     "avg_risk": "Lower average risk",
-    "duration_s": "Shorter travel time",
+    "duration_s": "Faster",
 }
 
 
