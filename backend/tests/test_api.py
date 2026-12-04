@@ -1,0 +1,304 @@
+"""HTTP API: validation, response shape and error mapping (external services mocked)."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, time, timedelta
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+import respx
+from django.test import Client
+
+from .conftest import OPEN_METEO, OSRM, PHOTON, weather_side_effect
+from .test_planner import DEST, ORIGIN, osrm_handler, storm_on_direct_route, through
+
+PLAN = "/api/routes/plan"
+HEATMAP = "/api/heatmap"
+
+
+@pytest.fixture
+def api() -> Client:
+    return Client()
+
+
+def body(when: datetime, **overrides: Any) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "origin": {"label": "Origin", "lon": ORIGIN[0], "lat": ORIGIN[1]},
+        "destination": {"label": "Destination", "lon": DEST[0], "lat": DEST[1]},
+        "departure": when.isoformat(),
+        "load_weight_lb": 42_000,
+    }
+    data.update(overrides)
+    return data
+
+
+def post(api: Client, url: str, data: dict[str, Any]) -> Any:
+    return api.post(url, data=data, content_type="application/json")
+
+
+@pytest.fixture
+def mocked(departure: datetime) -> Any:
+    with respx.mock(assert_all_called=False) as router:
+        router.get(url__startswith=OSRM).mock(side_effect=osrm_handler())
+        start = datetime.combine(departure.date(), time(0), tzinfo=UTC)
+        router.get(f"{OPEN_METEO}/v1/forecast").mock(
+            side_effect=weather_side_effect(start, 96, storm_on_direct_route)
+        )
+        yield router
+
+
+def test_health(api: Client) -> None:
+    res = api.get("/api/health")
+    assert res.status_code == 200
+    assert res.json() == {"status": "ok"}
+
+
+class TestPlanValidation:
+    @pytest.mark.parametrize(
+        ("overrides", "field"),
+        [
+            ({"load_weight_lb": -1}, "load_weight_lb"),
+            ({"load_weight_lb": 100_001}, "load_weight_lb"),
+            ({"load_weight_lb": "heavy"}, "load_weight_lb"),
+            ({"intervals_miles": [15]}, "intervals_miles"),
+            ({"intervals_miles": []}, "intervals_miles"),
+            ({"departure": "not a date"}, "departure"),
+            ({"origin": {"lat": 95, "lon": 0}}, "lat"),
+            ({"origin": {"lat": 10}}, "lon"),
+            ({"origin": 42}, "origin"),
+            ({"origin": "   "}, "origin"),
+        ],
+    )
+    def test_field_errors(
+        self, api: Client, departure: datetime, overrides: dict[str, Any], field: str
+    ) -> None:
+        res = post(api, PLAN, body(departure, **overrides))
+        assert res.status_code == 400
+        assert field in str(res.json())
+
+    def test_missing_fields(self, api: Client) -> None:
+        res = post(api, PLAN, {})
+        assert res.status_code == 400
+        assert set(res.json()) >= {"origin", "destination", "departure", "load_weight_lb"}
+
+    def test_departure_in_past(self, api: Client) -> None:
+        past = datetime.now(UTC) - timedelta(hours=2)
+        res = post(api, PLAN, body(past))
+        assert res.status_code == 400
+        assert "past" in res.json()["departure"][0]
+
+    def test_departure_too_far_ahead(self, api: Client) -> None:
+        future = datetime.now(UTC) + timedelta(days=11)
+        res = post(api, PLAN, body(future))
+        assert res.status_code == 400
+        assert "10 days" in res.json()["departure"][0]
+
+    def test_same_origin_and_destination(self, api: Client, departure: datetime) -> None:
+        res = post(
+            api,
+            PLAN,
+            body(departure, destination={"lat": ORIGIN[1], "lon": ORIGIN[0] + 0.001}),
+        )
+        assert res.status_code == 400
+        assert "different" in str(res.json())
+
+
+class TestPlan:
+    def test_full_response_shape(self, api: Client, departure: datetime, mocked: Any) -> None:
+        res = post(api, PLAN, body(departure))
+        assert res.status_code == 200, res.content
+        data = res.json()
+        assert [r["id"] for r in data["routes"]] == ["A", "B", "C"]
+        for route in data["routes"]:
+            assert route["distance_mi"] > 0
+            assert route["duration_s"] > 0
+            assert len(route["geometry"]) >= 2
+        assert set(data["analyses"]) == {"10", "25", "50"}
+        ten = data["analyses"]["10"]
+        rec = ten["recommendation"]
+        assert rec["route_id"] == "C"
+        assert rec["ranking"] == ["C", "B", "A"]
+        texts = [c["text"] for c in rec["comparisons"]]
+        assert any(t.startswith("Fewer Severe miles than Route A: 0.0 mi vs") for t in texts)
+        assert any(t.startswith("Lower average risk than Route B") for t in texts)
+
+        summary = ten["routes"]["A"]["summary"]
+        assert summary["rank"] == 3
+        assert summary["miles_by_level"]["severe"] > 0
+        assert set(summary["miles_by_level"]) == {
+            "low",
+            "moderate",
+            "high",
+            "severe",
+            "no_travel",
+            "unknown",
+        }
+        miles_total = sum(summary["miles_by_level"].values())
+        assert miles_total == pytest.approx(summary["distance_mi"], abs=0.3)
+        assert summary["drivable"] is True
+
+        cps = ten["routes"]["A"]["checkpoints"]
+        assert cps[0]["kind"] == "origin"
+        assert cps[-1]["kind"] == "destination"
+        assert cps[1]["mile"] == pytest.approx(10)
+        assert cps[0]["eta"].endswith("Z")
+        severe = next(c for c in cps if c["risk"]["level"] == "severe")
+        assert severe["risk"]["triggered_by"] == ["load"]
+        assert "40,000" in severe["risk"]["load_rule"]
+        assert severe["weather"]["wind_mph"] == 40.0
+        assert data["thresholds"]["wind"][0]["value"] == 25.0
+        assert len(data["corridor"]) == 3
+        assert data["stats"]["weather_points"] > 0
+
+    def test_interval_subset(self, api: Client, departure: datetime, mocked: Any) -> None:
+        res = post(api, PLAN, body(departure, intervals_miles=[50, 25, 50]))
+        assert res.status_code == 200
+        assert set(res.json()["analyses"]) == {"25", "50"}
+
+    def test_free_text_locations_are_geocoded(
+        self, api: Client, departure: datetime, mocked: Any
+    ) -> None:
+        def photon(request: httpx.Request) -> httpx.Response:
+            q = request.url.params["q"]
+            lon, lat = ORIGIN if q == "Origin town" else DEST
+            return httpx.Response(
+                200,
+                json={
+                    "features": [
+                        {"geometry": {"coordinates": [lon, lat]}, "properties": {"name": q}}
+                    ]
+                },
+            )
+
+        mocked.get(f"{PHOTON}/api/").mock(side_effect=photon)
+        res = post(api, PLAN, body(departure, origin="Origin town", destination="Dest city"))
+        assert res.status_code == 200
+        assert res.json()["request"]["origin"]["label"] == "Origin town"
+
+    def test_unknown_place(self, api: Client, departure: datetime, mocked: Any) -> None:
+        mocked.get(f"{PHOTON}/api/").mock(return_value=httpx.Response(200, json={"features": []}))
+        res = post(api, PLAN, body(departure, destination="Nowhereville"))
+        assert res.status_code == 400
+        assert "destination" in res.json()
+
+    def test_no_route(self, api: Client, departure: datetime) -> None:
+        with respx.mock:
+            respx.get(url__startswith=OSRM).mock(
+                return_value=httpx.Response(400, json={"code": "NoRoute", "message": "No route"})
+            )
+            res = post(api, PLAN, body(departure))
+        assert res.status_code == 422
+        assert res.json()["error"] == "no_route"
+
+    def test_upstream_down(self, api: Client, departure: datetime) -> None:
+        with respx.mock:
+            respx.get(url__startswith=OSRM).mock(return_value=httpx.Response(503))
+            res = post(api, PLAN, body(departure))
+        assert res.status_code == 502
+        data = res.json()
+        assert data["error"] == "upstream_unavailable"
+        assert "OSRM" in data["detail"]
+
+    def test_weather_down(self, api: Client, departure: datetime) -> None:
+        with respx.mock:
+            respx.get(url__startswith=OSRM).mock(side_effect=osrm_handler())
+            respx.get(f"{OPEN_METEO}/v1/forecast").mock(return_value=httpx.Response(500))
+            res = post(api, PLAN, body(departure))
+        assert res.status_code == 502
+        assert "Open-Meteo" in res.json()["detail"]
+
+
+class TestHeatmap:
+    def test_heatmap(self, api: Client, departure: datetime, mocked: Any) -> None:
+        res = post(
+            api,
+            HEATMAP,
+            {
+                "lines": [[list(p) for p in through(ORIGIN, DEST, steps=10)]],
+                "departure": departure.isoformat(),
+                "load_weight_lb": 42_000,
+            },
+        )
+        assert res.status_code == 200, res.content
+        data = res.json()
+        n = len(data["points"])
+        assert n > 0
+        assert len(data["times"]) == 49
+        for key in ("wind_mph", "rain_in_hr", "snow_in_hr", "risk"):
+            assert len(data[key]) == 49
+            assert all(len(row) == n for row in data[key])
+        assert max(max(row) for row in data["risk"]) == 3  # load-escalated wind band
+        assert data["spacing_km"] > 0
+
+    @pytest.mark.parametrize(
+        "lines",
+        [[], [[[0, 0]]], [[[0, 0], [200, 0]]], [[[0, 0], [1, 1]]] * 4],
+    )
+    def test_validation(self, api: Client, departure: datetime, lines: Any) -> None:
+        res = post(
+            api,
+            HEATMAP,
+            {"lines": lines, "departure": departure.isoformat(), "load_weight_lb": 1},
+        )
+        assert res.status_code == 400
+        assert "lines" in res.json()
+
+
+class TestGeocode:
+    def test_search(self, api: Client) -> None:
+        with respx.mock:
+            respx.get(f"{PHOTON}/api/").mock(
+                return_value=httpx.Response(
+                    200,
+                    json={
+                        "features": [
+                            {
+                                "geometry": {"coordinates": [-104.99, 39.74]},
+                                "properties": {"name": "Denver", "state": "Colorado"},
+                            }
+                        ]
+                    },
+                )
+            )
+            res = api.get("/api/geocode", {"q": "Denv"})
+        assert res.status_code == 200
+        assert res.json()["results"][0]["label"] == "Denver, Colorado"
+
+    def test_query_too_short(self, api: Client) -> None:
+        assert api.get("/api/geocode", {"q": "D"}).status_code == 400
+
+    def test_upstream_failure(self, api: Client) -> None:
+        with respx.mock:
+            respx.get(f"{PHOTON}/api/").mock(return_value=httpx.Response(500))
+            respx.get(url__startswith="https://nominatim.test").mock(
+                return_value=httpx.Response(500)
+            )
+            res = api.get("/api/geocode", {"q": "Denver"})
+        assert res.status_code == 502
+
+
+class TestSpaFallback:
+    def test_serves_index(self, api: Client, settings: Any, tmp_path: Path) -> None:
+        (tmp_path / "index.html").write_text("<html>app</html>")
+        settings.FRONTEND_DIST_DIR = tmp_path
+        res = api.get("/some/client/route")
+        assert res.status_code == 200
+        assert b"app" in b"".join(res.streaming_content)
+
+    def test_missing_build(self, api: Client, settings: Any, tmp_path: Path) -> None:
+        settings.FRONTEND_DIST_DIR = tmp_path / "missing"
+        assert api.get("/").status_code == 404
+
+    def test_api_404_is_not_spa(self, api: Client) -> None:
+        assert api.get("/api/nope").status_code == 404
+
+
+def test_cors_allows_dev_frontend(api: Client) -> None:
+    res = api.options(
+        PLAN,
+        HTTP_ORIGIN="http://localhost:5173",
+        HTTP_ACCESS_CONTROL_REQUEST_METHOD="POST",
+    )
+    assert res.headers.get("access-control-allow-origin") == "http://localhost:5173"

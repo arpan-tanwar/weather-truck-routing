@@ -1,0 +1,120 @@
+"""Request validation."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from rest_framework import serializers
+
+from .domain.geo import haversine_m
+from .domain.sampling import ALLOWED_INTERVALS_MILES
+
+MAX_LOAD_LB = 100_000
+DEPARTURE_PAST_GRACE = timedelta(minutes=15)
+MAX_DEPARTURE_AHEAD = timedelta(days=10)
+MIN_TRIP_M = 500.0
+MAX_LINE_POINTS = 3_000
+
+
+class LocationSerializer(serializers.Serializer):
+    label = serializers.CharField(max_length=300, required=False, allow_blank=True, default="")
+    lat = serializers.FloatField(min_value=-90, max_value=90)
+    lon = serializers.FloatField(min_value=-180, max_value=180)
+
+
+class LocationField(serializers.Field):
+    """Either ``{"lat", "lon", "label"?}`` or a free-text place to geocode server-side."""
+
+    default_error_messages = {  # noqa: RUF012 - DRF convention
+        "invalid": "Expected an object with lat/lon or a place name.",
+        "blank": "This field may not be blank.",
+    }
+
+    def to_internal_value(self, data: Any) -> dict[str, Any]:
+        if isinstance(data, str):
+            query = data.strip()
+            if not query:
+                self.fail("blank")
+            return {"query": query[:200]}
+        if isinstance(data, dict):
+            nested = LocationSerializer(data=data)
+            nested.is_valid(raise_exception=True)
+            return dict(nested.validated_data)
+        self.fail("invalid")
+        raise AssertionError  # unreachable; self.fail raises
+
+    def to_representation(self, value: Any) -> Any:
+        return value
+
+
+def validate_departure(value: datetime, now: datetime | None = None) -> datetime:
+    now = now or datetime.now(UTC)
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+    if value < now - DEPARTURE_PAST_GRACE:
+        raise serializers.ValidationError("Departure time is in the past.")
+    if value > now + MAX_DEPARTURE_AHEAD:
+        raise serializers.ValidationError(
+            "Departure must be within the next 10 days (forecast horizon)."
+        )
+    return value.astimezone(UTC)
+
+
+class PlanRequestSerializer(serializers.Serializer):
+    origin = LocationField()
+    destination = LocationField()
+    departure = serializers.DateTimeField()
+    load_weight_lb = serializers.FloatField(min_value=0, max_value=MAX_LOAD_LB)
+    intervals_miles = serializers.ListField(
+        child=serializers.ChoiceField(choices=ALLOWED_INTERVALS_MILES),
+        required=False,
+        allow_empty=False,
+        max_length=3,
+    )
+
+    def validate_departure(self, value: datetime) -> datetime:
+        return validate_departure(value)
+
+    def validate_intervals_miles(self, value: list[int]) -> list[int]:
+        return sorted({int(v) for v in value})
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        o, d = attrs["origin"], attrs["destination"]
+        if (
+            "lat" in o
+            and "lat" in d
+            and haversine_m((o["lon"], o["lat"]), (d["lon"], d["lat"])) < (MIN_TRIP_M)
+        ):
+            raise serializers.ValidationError(
+                {"destination": "Destination must be different from the origin."}
+            )
+        attrs.setdefault("intervals_miles", list(ALLOWED_INTERVALS_MILES))
+        return attrs
+
+
+class LineField(serializers.ListField):
+    child = serializers.ListField(child=serializers.FloatField(), min_length=2, max_length=2)
+
+    def to_internal_value(self, data: Any) -> list[tuple[float, float]]:
+        points = super().to_internal_value(data)
+        for lon, lat in points:
+            if not (-180 <= lon <= 180 and -90 <= lat <= 90):
+                raise serializers.ValidationError("Coordinates must be [lon, lat] in range.")
+        return [(lon, lat) for lon, lat in points]
+
+
+class HeatmapRequestSerializer(serializers.Serializer):
+    lines = serializers.ListField(
+        child=LineField(min_length=2, max_length=MAX_LINE_POINTS), min_length=1, max_length=3
+    )
+    departure = serializers.DateTimeField()
+    load_weight_lb = serializers.FloatField(min_value=0, max_value=MAX_LOAD_LB)
+
+    def validate_departure(self, value: datetime) -> datetime:
+        return validate_departure(value)
+
+
+class GeocodeQuerySerializer(serializers.Serializer):
+    q = serializers.CharField(min_length=2, max_length=200, trim_whitespace=True)
+    limit = serializers.IntegerField(min_value=1, max_value=10, default=6)

@@ -1,0 +1,91 @@
+"""Place search via Photon (OSM-based, keyless) with Nominatim as fallback."""
+
+from __future__ import annotations
+
+from typing import Any, TypedDict
+
+from django.conf import settings
+
+from .http import ExternalServiceError, cache_key, cached, get_json
+
+GEOCODE_CACHE_TTL_S = 24 * 3600
+
+
+class Place(TypedDict):
+    label: str
+    name: str
+    detail: str
+    lat: float
+    lon: float
+
+
+def _photon_place(feature: dict[str, Any]) -> Place | None:
+    props = feature.get("properties") or {}
+    coords = (feature.get("geometry") or {}).get("coordinates")
+    if not coords or len(coords) < 2:
+        return None
+    name = props.get("name") or props.get("street") or props.get("city") or ""
+    if props.get("housenumber") and props.get("street"):
+        name = f"{props['housenumber']} {props['street']}"
+    detail_parts: list[str] = []
+    for key in ("city", "county", "state", "country"):
+        value = props.get(key)
+        if value and value != name and value not in detail_parts:
+            detail_parts.append(value)
+    detail = ", ".join(detail_parts[:3])
+    if not name:
+        return None
+    return Place(
+        label=f"{name}, {detail}" if detail else name,
+        name=name,
+        detail=detail,
+        lat=float(coords[1]),
+        lon=float(coords[0]),
+    )
+
+
+def _nominatim_place(item: dict[str, Any]) -> Place:
+    display = item.get("display_name") or ""
+    parts = [p.strip() for p in display.split(",")]
+    name = item.get("name") or (parts[0] if parts else display)
+    detail = ", ".join(p for p in parts[1:4] if p != name)
+    return Place(
+        label=display, name=name, detail=detail, lat=float(item["lat"]), lon=float(item["lon"])
+    )
+
+
+def _dedupe(places: list[Place], limit: int) -> list[Place]:
+    seen: set[str] = set()
+    out: list[Place] = []
+    for place in places:
+        if place["label"] in seen:
+            continue
+        seen.add(place["label"])
+        out.append(place)
+    return out[:limit]
+
+
+def search(query: str, limit: int = 6) -> list[Place]:
+    query = " ".join(query.split())
+    key = cache_key("geocode", [query.lower(), limit])
+
+    def load() -> list[Place]:
+        try:
+            data = get_json(
+                "Photon",
+                f"{settings.PHOTON_BASE_URL.rstrip('/')}/api/",
+                {"q": query, "limit": limit + 4, "lang": "en"},
+                retries=1,
+            )
+            places = [p for f in data.get("features", []) if (p := _photon_place(f))]
+            return _dedupe(places, limit)
+        except ExternalServiceError:
+            data = get_json(
+                "Nominatim",
+                f"{settings.NOMINATIM_BASE_URL.rstrip('/')}/search",
+                {"q": query, "format": "jsonv2", "limit": limit},
+                retries=1,
+            )
+            return _dedupe([_nominatim_place(item) for item in data], limit)
+
+    return cached(key, GEOCODE_CACHE_TTL_S, load)

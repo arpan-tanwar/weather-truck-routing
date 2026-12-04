@@ -1,0 +1,299 @@
+"""Trip planning use-cases: route options → checkpoints → weather → risk → recommendation.
+
+This module wires the pure ``domain`` logic to the external ``services``. It has
+no Django request/response concerns; views call it with validated input.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, timedelta
+
+from .domain.corridor import CorridorGrid, build_corridor_grid
+from .domain.forecast import ForecastSample, HourlyForecast, sample_at
+from .domain.geo import LonLat, simplify
+from .domain.risk import Assessment, assess
+from .domain.routes import RouteCandidate, remove_loops, select_distinct, via_points
+from .domain.sampling import ALLOWED_INTERVALS_MILES, Checkpoint, sample_checkpoints
+from .domain.scoring import Recommendation, RouteScore, ScoredSegment, recommend, score_route
+from .services import osrm, weather
+from .services.http import ExternalServiceError
+
+logger = logging.getLogger(__name__)
+
+ROUTE_IDS = ("A", "B", "C")
+WANTED_ROUTES = 3
+FORECAST_HORIZON_DAYS = 15  # Open-Meteo serves today + 15 days (16 days total).
+HEATMAP_HOURS = 48
+
+
+@dataclass(frozen=True)
+class Location:
+    lon: float
+    lat: float
+    label: str = ""
+
+    @property
+    def lonlat(self) -> LonLat:
+        return (self.lon, self.lat)
+
+
+@dataclass(frozen=True)
+class TripRequest:
+    origin: Location
+    destination: Location
+    departure: datetime  # timezone-aware
+    load_lb: float
+    intervals: tuple[int, ...] = ALLOWED_INTERVALS_MILES
+
+
+@dataclass
+class RouteOption:
+    id: str
+    candidate: RouteCandidate
+    tags: list[str] = field(default_factory=list)
+
+    @property
+    def name(self) -> str:
+        summary = self.candidate.summary
+        return f"via {summary}" if summary else f"Route {self.id}"
+
+
+@dataclass(frozen=True)
+class AssessedCheckpoint:
+    checkpoint: Checkpoint
+    sample: ForecastSample | None
+    assessment: Assessment | None
+
+
+@dataclass(frozen=True)
+class RouteAnalysis:
+    route: RouteOption
+    checkpoints: list[AssessedCheckpoint]
+    score: RouteScore
+
+
+@dataclass(frozen=True)
+class IntervalAnalysis:
+    interval_miles: int
+    routes: list[RouteAnalysis]
+    recommendation: Recommendation
+
+
+@dataclass(frozen=True)
+class TripPlan:
+    request: TripRequest
+    routes: list[RouteOption]
+    analyses: list[IntervalAnalysis]
+    warnings: list[str]
+    weather_points: int
+
+
+# --------------------------------------------------------------------------- routes
+
+
+def _fetch_via(via: LonLat, origin: LonLat, destination: LonLat) -> RouteCandidate | None:
+    try:
+        routes = osrm.fetch_routes([origin, via, destination], alternatives=False)
+    except (osrm.NoRouteError, ExternalServiceError) as exc:
+        logger.info("via route through %s skipped: %s", via, exc)
+        return None
+    return remove_loops(routes[0])
+
+
+def build_route_options(origin: LonLat, destination: LonLat) -> list[RouteOption]:
+    """Up to three distinct routes: OSRM alternatives first, then via-point detours."""
+    candidates = osrm.fetch_routes([origin, destination], alternatives=True)
+    chosen = select_distinct(candidates, WANTED_ROUTES)
+    if len(chosen) < WANTED_ROUTES:
+        vias = via_points(candidates[0])
+        # Two at a time (left + right of the same offset) to stay polite to the public server.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            for i in range(0, len(vias), 2):
+                pair = vias[i : i + 2]
+                fetched = pool.map(lambda v: _fetch_via(v, origin, destination), pair)
+                candidates.extend(c for c in fetched if c is not None)
+                chosen = select_distinct(candidates, WANTED_ROUTES)
+                if len(chosen) >= WANTED_ROUTES:
+                    break
+
+    chosen.sort(key=lambda c: c.duration_s)
+    options = [RouteOption(id=ROUTE_IDS[i], candidate=c) for i, c in enumerate(chosen)]
+    if options:
+        options[0].tags.append("fastest")
+        min(options, key=lambda o: o.candidate.distance_m).tags.append("shortest")
+    return options
+
+
+# --------------------------------------------------------------------------- weather
+
+
+def _floor_hour(t: datetime) -> datetime:
+    return t.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
+
+
+def forecast_date_range(start: datetime, end: datetime, today: date) -> tuple[date, date] | None:
+    """UTC date range to request, clipped to the forecast horizon (``None`` if fully beyond)."""
+    last = today + timedelta(days=FORECAST_HORIZON_DAYS)
+    first = max(start.astimezone(UTC).date(), today)
+    stop = min(end.astimezone(UTC).date(), last)
+    return (first, stop) if first <= stop else None
+
+
+def _fetch_window(
+    points: Sequence[LonLat], start: datetime, end: datetime, now: datetime
+) -> dict[LonLat, HourlyForecast]:
+    window = forecast_date_range(start, end, now.astimezone(UTC).date())
+    if window is None or not points:
+        return {}
+    return weather.fetch_forecasts(points, *window)
+
+
+# --------------------------------------------------------------------------- plan
+
+
+def analyse_route(
+    route: RouteOption,
+    checkpoints: Sequence[Checkpoint],
+    load_lb: float,
+    forecasts: dict[LonLat, HourlyForecast],
+) -> RouteAnalysis:
+    candidate = route.candidate
+    assessed: list[AssessedCheckpoint] = []
+    for cp in checkpoints:
+        forecast = forecasts.get(weather.snap(cp.position))
+        sample = sample_at(forecast, cp.eta) if forecast else None
+        assessment = assess(sample.conditions, load_lb) if sample else None
+        assessed.append(AssessedCheckpoint(cp, sample, assessment))
+    score = score_route(
+        route.id,
+        [
+            ScoredSegment(a.checkpoint.represented_m, a.assessment.level if a.assessment else None)
+            for a in assessed
+        ],
+        duration_s=candidate.duration_s,
+        distance_m=candidate.distance_m,
+    )
+    return RouteAnalysis(route=route, checkpoints=assessed, score=score)
+
+
+def plan_trip(request: TripRequest, now: datetime | None = None) -> TripPlan:
+    now = now or datetime.now(UTC)
+    routes = build_route_options(request.origin.lonlat, request.destination.lonlat)
+    if not routes:
+        raise osrm.NoRouteError("No drivable route between these points")
+
+    warnings: list[str] = []
+    if len(routes) < WANTED_ROUTES:
+        warnings.append(
+            f"Only {len(routes)} distinct route(s) exist between these points; "
+            "all of them are shown."
+        )
+
+    # Sample every interval first so one batched weather request covers everything.
+    sampled = {
+        (route.id, interval): sample_checkpoints(
+            route.candidate.coords,
+            route.candidate.segment_durations_s,
+            interval,
+            request.departure,
+        )
+        for route in routes
+        for interval in request.intervals
+    }
+    all_checkpoints = [cp for cps in sampled.values() for cp in cps]
+    points = sorted({weather.snap(cp.position) for cp in all_checkpoints})
+    last_eta = max(cp.eta for cp in all_checkpoints)
+    forecasts = _fetch_window(
+        points, _floor_hour(request.departure), last_eta + timedelta(hours=1), now
+    )
+
+    analyses: list[IntervalAnalysis] = []
+    for interval in request.intervals:
+        route_analyses = [
+            analyse_route(route, sampled[(route.id, interval)], request.load_lb, forecasts)
+            for route in routes
+        ]
+        analyses.append(
+            IntervalAnalysis(
+                interval_miles=interval,
+                routes=route_analyses,
+                recommendation=recommend([r.score for r in route_analyses]),
+            )
+        )
+
+    unknown = max((r.score.unknown_miles for a in analyses for r in a.routes), default=0.0)
+    if unknown > 0:
+        warnings.append(
+            f"Forecast data is unavailable for up to {unknown:.0f} mi of the trip "
+            "(beyond the ~16-day forecast horizon); those miles are marked Unknown."
+        )
+    return TripPlan(
+        request=request,
+        routes=routes,
+        analyses=analyses,
+        warnings=warnings,
+        weather_points=len(points),
+    )
+
+
+def corridor_lines(
+    routes: Sequence[RouteOption], tolerance_deg: float = 0.01
+) -> list[list[LonLat]]:
+    """Heavily simplified route lines (~1 km tolerance) the client sends back for the heatmap."""
+    return [simplify(r.candidate.coords, tolerance_deg) for r in routes]
+
+
+# --------------------------------------------------------------------------- heatmap
+
+
+@dataclass(frozen=True)
+class HeatmapCell:
+    wind_mph: float | None
+    rain_in_hr: float | None
+    snow_in_hr: float | None
+    level: int | None
+
+
+@dataclass(frozen=True)
+class Heatmap:
+    grid: CorridorGrid
+    times: list[datetime]
+    cells: list[list[HeatmapCell]]  # [hour][point]
+
+
+def build_heatmap(
+    lines: Sequence[Sequence[LonLat]],
+    departure: datetime,
+    load_lb: float,
+    now: datetime | None = None,
+    hours: int = HEATMAP_HOURS,
+) -> Heatmap:
+    now = now or datetime.now(UTC)
+    grid = build_corridor_grid(lines)
+    base = _floor_hour(departure)
+    times = [base + timedelta(hours=h) for h in range(hours + 1)]
+    forecasts = _fetch_window(grid.points, times[0], times[-1], now)
+    empty = HeatmapCell(None, None, None, None)
+    cells: list[list[HeatmapCell]] = []
+    for t in times:
+        row: list[HeatmapCell] = []
+        for p in grid.points:
+            fc = forecasts.get(p)
+            sample = sample_at(fc, t) if fc else None
+            if sample is None:
+                row.append(empty)
+                continue
+            row.append(
+                HeatmapCell(
+                    wind_mph=sample.wind_mph,
+                    rain_in_hr=sample.rain_in_hr,
+                    snow_in_hr=sample.snow_in_hr,
+                    level=int(assess(sample.conditions, load_lb).level),
+                )
+            )
+        cells.append(row)
+    return Heatmap(grid=grid, times=times, cells=cells)

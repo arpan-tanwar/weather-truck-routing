@@ -1,0 +1,312 @@
+from __future__ import annotations
+
+from datetime import UTC, date, datetime
+from typing import Any
+
+import httpx
+import pytest
+import respx
+
+from routing.services import geocoding, osrm, weather
+from routing.services.http import ExternalServiceError, get_json
+
+from .conftest import (
+    NOMINATIM,
+    OPEN_METEO,
+    OSRM,
+    PHOTON,
+    hourly_payload,
+    osrm_response,
+    osrm_route_json,
+    straight_line,
+    weather_side_effect,
+)
+
+URL = "https://svc.test/x"
+
+
+class TestGetJson:
+    @respx.mock
+    def test_retries_rate_limit_then_succeeds(self) -> None:
+        route = respx.get(URL).mock(
+            side_effect=[
+                httpx.Response(429, headers={"Retry-After": "0"}),
+                httpx.Response(503),
+                httpx.Response(200, json={"ok": True}),
+            ]
+        )
+        assert get_json("svc", URL) == {"ok": True}
+        assert route.call_count == 3
+
+    @respx.mock
+    def test_gives_up_after_retries(self) -> None:
+        route = respx.get(URL).mock(return_value=httpx.Response(502))
+        with pytest.raises(ExternalServiceError, match="HTTP 502") as exc:
+            get_json("svc", URL)
+        assert exc.value.status == 502
+        assert route.call_count == 3  # 1 + HTTP_RETRIES (2)
+
+    @respx.mock
+    def test_rate_limit_message(self) -> None:
+        respx.get(URL).mock(return_value=httpx.Response(429))
+        with pytest.raises(ExternalServiceError, match="rate limited"):
+            get_json("svc", URL)
+
+    @respx.mock
+    def test_timeouts_are_retried(self) -> None:
+        route = respx.get(URL).mock(
+            side_effect=[httpx.ReadTimeout("slow"), httpx.Response(200, json=[1])]
+        )
+        assert get_json("svc", URL) == [1]
+        assert route.call_count == 2
+
+    @respx.mock
+    def test_network_error_after_retries(self) -> None:
+        respx.get(URL).mock(side_effect=httpx.ConnectError("down"))
+        with pytest.raises(ExternalServiceError, match="network error"):
+            get_json("svc", URL)
+
+    @respx.mock
+    def test_client_errors_are_not_retried(self) -> None:
+        route = respx.get(URL).mock(return_value=httpx.Response(404))
+        with pytest.raises(ExternalServiceError, match="HTTP 404"):
+            get_json("svc", URL)
+        assert route.call_count == 1
+
+    @respx.mock
+    def test_invalid_json(self) -> None:
+        respx.get(URL).mock(return_value=httpx.Response(200, text="<html>"))
+        with pytest.raises(ExternalServiceError, match="invalid JSON"):
+            get_json("svc", URL)
+
+    @respx.mock
+    def test_sends_descriptive_user_agent(self, settings: Any) -> None:
+        route = respx.get(URL).mock(return_value=httpx.Response(200, json={}))
+        get_json("svc", URL)
+        assert route.calls[0].request.headers["User-Agent"] == settings.HTTP_USER_AGENT
+
+
+class TestOsrm:
+    @respx.mock
+    def test_parses_routes_and_concatenates_legs(self) -> None:
+        coords = straight_line(end_lon=-99)
+        respx.get(url__startswith=OSRM).mock(
+            return_value=httpx.Response(
+                200, json=osrm_response(osrm_route_json(coords, legs=2, summary="I 40, US 54"))
+            )
+        )
+        routes = osrm.fetch_routes([(-100, 35), (-99, 35)], alternatives=True)
+        assert len(routes) == 1
+        r = routes[0]
+        assert r.coords == coords
+        assert len(r.segment_durations_s) == len(coords) - 1
+        assert r.summary == "I 40, US 54"
+        assert r.source == "primary"
+
+    @respx.mock
+    def test_requests_full_geometry_with_annotations(self) -> None:
+        route = respx.get(url__startswith=OSRM).mock(
+            return_value=httpx.Response(200, json=osrm_response(osrm_route_json(straight_line())))
+        )
+        osrm.fetch_routes([(-100, 35), (-95, 35)], alternatives=True)
+        params = route.calls[0].request.url.params
+        assert params["alternatives"] == "3"
+        assert params["overview"] == "full"
+        assert params["geometries"] == "geojson"
+        assert "duration" in params["annotations"]
+        assert "/route/v1/driving/-100,35;-95,35" in str(route.calls[0].request.url)
+
+    @respx.mock
+    def test_alternatives_and_via_sources(self) -> None:
+        a, b = straight_line(), straight_line(start=(-100, 35.5))
+        respx.get(url__startswith=OSRM).mock(
+            return_value=httpx.Response(
+                200, json=osrm_response(osrm_route_json(a), osrm_route_json(b))
+            )
+        )
+        routes = osrm.fetch_routes([(-100, 35), (-95, 35)], alternatives=True)
+        assert [r.source for r in routes] == ["primary", "alternative"]
+        via = osrm.fetch_routes([(-100, 35), (-97, 36), (-95, 35)], alternatives=False)
+        assert via[0].source == "via"
+        assert via[0].via == (-97, 36)
+
+    @respx.mock
+    def test_responses_are_cached(self) -> None:
+        route = respx.get(url__startswith=OSRM).mock(
+            return_value=httpx.Response(200, json=osrm_response(osrm_route_json(straight_line())))
+        )
+        osrm.fetch_routes([(-100, 35), (-95, 35)], alternatives=True)
+        osrm.fetch_routes([(-100, 35), (-95, 35)], alternatives=True)
+        assert route.call_count == 1
+
+    @respx.mock
+    def test_no_route(self) -> None:
+        respx.get(url__startswith=OSRM).mock(
+            return_value=httpx.Response(400, json={"code": "NoRoute", "message": "Impossible"})
+        )
+        with pytest.raises(osrm.NoRouteError, match="Impossible"):
+            osrm.fetch_routes([(0, 0), (1, 1)], alternatives=True)
+
+    @respx.mock
+    def test_unexpected_code(self) -> None:
+        respx.get(url__startswith=OSRM).mock(
+            return_value=httpx.Response(400, json={"code": "InvalidQuery"})
+        )
+        with pytest.raises(ExternalServiceError):
+            osrm.fetch_routes([(0, 0), (1, 1)], alternatives=True)
+
+    def test_annotation_mismatch_falls_back_to_proportional_durations(self) -> None:
+        coords = straight_line(end_lon=-99)
+        raw = osrm_route_json(coords)
+        raw["legs"][0]["annotation"] = {}
+        raw["duration"] = 3600.0
+        cand = osrm.parse_route(raw, "primary")
+        assert sum(cand.segment_durations_s) == pytest.approx(3600)
+        assert len(cand.segment_durations_s) == len(coords) - 1
+
+
+class TestWeather:
+    def test_parse_converts_units_and_adds_showers(self) -> None:
+        start = datetime(2030, 1, 1, tzinfo=UTC)
+        payload = hourly_payload(
+            start, 3, wind_mph=30.0, rain_mm=2.0, showers_mm=0.54, snow_cm=2.54
+        )
+        fc = weather.parse_location(payload)
+        assert fc.wind_mph[0] == 30.0
+        assert fc.rain_in_hr[0] == pytest.approx(0.1)  # (2.0 + 0.54) mm
+        assert fc.snow_in_hr[0] == pytest.approx(1.0)  # 2.54 cm
+        assert fc.times[1] - fc.times[0] == 3600
+
+    def test_parse_handles_nulls(self) -> None:
+        payload = {
+            "hourly": {
+                "time": [0, 3600],
+                "wind_speed_10m": [5.0, None],
+                "rain": [None, 1.0],
+                "showers": [None, None],
+                "snowfall": [None, 0.0],
+            }
+        }
+        fc = weather.parse_location(payload)
+        assert fc.rain_in_hr == [None, pytest.approx(1 / 25.4, abs=1e-4)]
+        assert fc.snow_in_hr == [None, 0.0]
+        assert fc.wind_mph == [5.0, None]
+        assert fc.temp_f == [None, None]
+
+    def test_snap(self) -> None:
+        assert weather.snap((-96.7971, 32.7767)) == (-96.8, 32.8)
+        assert weather.snap((-96.824, 32.724)) == (-96.8, 32.7)
+
+    @respx.mock
+    def test_batches_and_caches(self) -> None:
+        start = datetime(2030, 1, 1, tzinfo=UTC)
+        calls: list[Any] = []
+        respx.get(f"{OPEN_METEO}/v1/forecast").mock(
+            side_effect=weather_side_effect(start, 24, calls=calls)
+        )
+        points = [(round(-100 + i * 0.05, 4), 35.0) for i in range(250)]
+        out = weather.fetch_forecasts(points, date(2030, 1, 1), date(2030, 1, 1))
+        assert len(out) == 250
+        assert len(calls) == 3  # 100 + 100 + 50
+        params = calls[0].url.params
+        assert params["wind_speed_unit"] == "mph"
+        assert params["timeformat"] == "unixtime"
+        assert params["timezone"] == "GMT"
+        assert "showers" in params["hourly"]
+        assert "snowfall" in params["hourly"]
+        assert "precipitation_unit" not in params  # metric, converted by us
+        # Second call: all cached.
+        weather.fetch_forecasts(points, date(2030, 1, 1), date(2030, 1, 1))
+        assert len(calls) == 3
+        # Partially new points → only the new ones are requested.
+        weather.fetch_forecasts([*points[:5], (-80.0, 30.0)], date(2030, 1, 1), date(2030, 1, 1))
+        assert len(calls) == 4
+        assert calls[-1].url.params["latitude"] == "30.0000"
+
+    @respx.mock
+    def test_single_location_dict_response(self) -> None:
+        start = datetime(2030, 1, 1, tzinfo=UTC)
+        respx.get(f"{OPEN_METEO}/v1/forecast").mock(side_effect=weather_side_effect(start, 24))
+        out = weather.fetch_forecasts([(-100.0, 35.0)], date(2030, 1, 1), date(2030, 1, 1))
+        assert list(out) == [(-100.0, 35.0)]
+
+    @respx.mock
+    def test_location_count_mismatch(self) -> None:
+        respx.get(f"{OPEN_METEO}/v1/forecast").mock(return_value=httpx.Response(200, json=[]))
+        with pytest.raises(ExternalServiceError, match="unexpected number"):
+            weather.fetch_forecasts([(-100.0, 35.0), (-99, 35)], date(2030, 1, 1), date(2030, 1, 1))
+
+    @respx.mock
+    def test_api_error(self) -> None:
+        respx.get(f"{OPEN_METEO}/v1/forecast").mock(
+            return_value=httpx.Response(200, json={"error": True, "reason": "bad date"})
+        )
+        with pytest.raises(ExternalServiceError, match="bad date"):
+            weather.fetch_forecasts([(-100.0, 35.0)], date(2030, 1, 1), date(2030, 1, 1))
+
+    def test_no_points(self) -> None:
+        assert weather.fetch_forecasts([], date(2030, 1, 1), date(2030, 1, 1)) == {}
+
+
+PHOTON_BODY = {
+    "features": [
+        {
+            "geometry": {"coordinates": [-96.79, 32.77]},
+            "properties": {"name": "Dallas", "state": "Texas", "country": "United States"},
+        },
+        {
+            "geometry": {"coordinates": [-96.79, 32.77]},
+            "properties": {"name": "Dallas", "state": "Texas", "country": "United States"},
+        },
+        {
+            "geometry": {"coordinates": [-96.8, 32.78]},
+            "properties": {
+                "housenumber": "100",
+                "street": "Main St",
+                "city": "Dallas",
+                "state": "Texas",
+            },
+        },
+        {"geometry": {}, "properties": {"name": "Broken"}},
+    ]
+}
+
+
+class TestGeocoding:
+    @respx.mock
+    def test_photon_results_are_labelled_and_deduped(self) -> None:
+        respx.get(f"{PHOTON}/api/").mock(return_value=httpx.Response(200, json=PHOTON_BODY))
+        results = geocoding.search("dallas")
+        assert [r["label"] for r in results] == [
+            "Dallas, Texas, United States",
+            "100 Main St, Dallas, Texas",
+        ]
+        assert results[0]["lat"] == 32.77
+        assert results[0]["lon"] == -96.79
+
+    @respx.mock
+    def test_falls_back_to_nominatim(self) -> None:
+        respx.get(f"{PHOTON}/api/").mock(return_value=httpx.Response(503))
+        respx.get(f"{NOMINATIM}/search").mock(
+            return_value=httpx.Response(
+                200,
+                json=[
+                    {
+                        "display_name": "Denver, Colorado, United States",
+                        "name": "Denver",
+                        "lat": "39.74",
+                        "lon": "-104.99",
+                    }
+                ],
+            )
+        )
+        results = geocoding.search("denver")
+        assert results[0]["name"] == "Denver"
+        assert results[0]["lat"] == 39.74
+
+    @respx.mock
+    def test_cached(self) -> None:
+        route = respx.get(f"{PHOTON}/api/").mock(return_value=httpx.Response(200, json=PHOTON_BODY))
+        geocoding.search("Dallas")
+        geocoding.search("  dallas ")
+        assert route.call_count == 1
