@@ -79,6 +79,8 @@ class PlanRequestSerializer(serializers.Serializer):
         allow_empty=False,
         max_length=3,
     )
+    # Solo-driver hours-of-service breaks and rests in the ETAs (domain.truck).
+    hours_of_service = serializers.BooleanField(required=False, default=True)
     # Optional what-if storm overlaid on the real forecast (demo of the risk engine).
     scenario = serializers.ChoiceField(
         choices=sorted(PRESETS), required=False, allow_null=True, default=None

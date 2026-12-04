@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 
 from .domain.corridor import CorridorGrid, build_corridor_grid
@@ -18,9 +18,10 @@ from .domain.geo import LonLat, simplify
 from .domain.naming import distinct_names
 from .domain.risk import Assessment, assess
 from .domain.routes import RouteCandidate, clean_via, select_distinct, via_points
-from .domain.sampling import ALLOWED_INTERVALS_MILES, Checkpoint, sample_checkpoints
+from .domain.sampling import ALLOWED_INTERVALS_MILES, Checkpoint, locate, sample_checkpoints
 from .domain.scenario import PRESETS, Storm, apply_storm, place_storm
 from .domain.scoring import Recommendation, RouteScore, ScoredSegment, recommend, score_route
+from .domain.truck import StopKind, cap_speed, clock_s, hos_stops
 from .services import osrm, weather
 from .services.http import ExternalServiceError
 
@@ -55,15 +56,39 @@ class TripRequest:
     load_lb: float
     intervals: tuple[int, ...] = ALLOWED_INTERVALS_MILES
     scenario: str | None = None  # what-if storm preset (see domain.scenario)
+    # Add hours-of-service breaks and rests to ETAs (see domain.truck).
+    hours_of_service: bool = True
+
+
+@dataclass(frozen=True)
+class PlacedStop:
+    """A break or rest at its place and time on one route."""
+
+    kind: StopKind
+    distance_m: float
+    position: LonLat
+    start: datetime
+    end: datetime
 
 
 @dataclass
 class RouteOption:
     id: str
-    candidate: RouteCandidate
+    candidate: RouteCandidate  # durations already capped to truck speed
     tags: list[str] = field(default_factory=list)
     # Main highways in driving order ("I-35", "US-287"), see domain.naming.
     roads: list[str] = field(default_factory=list)
+    # Hours-of-service stops for the requested departure (empty when disabled).
+    stops: list[PlacedStop] = field(default_factory=list)
+
+    @property
+    def drive_s(self) -> float:
+        return self.candidate.duration_s
+
+    @property
+    def trip_s(self) -> float:
+        """Door to door: driving plus breaks and rests."""
+        return self.drive_s + sum((s.end - s.start).total_seconds() for s in self.stops)
 
     @property
     def name(self) -> str:
@@ -114,9 +139,19 @@ FERRY_ONLY = (
 )
 
 
+def as_truck(candidate: RouteCandidate) -> RouteCandidate:
+    """The candidate with its car durations capped to truck speed."""
+    return replace(
+        candidate,
+        segment_durations_s=cap_speed(candidate.segment_durations_s, candidate.segment_distances_m),
+    )
+
+
 def _fetch_via(via: LonLat, origin: LonLat, destination: LonLat) -> RouteCandidate | None:
     try:
-        routes = osrm.fetch_routes([origin, via, destination], alternatives=False)
+        routes = [
+            as_truck(r) for r in osrm.fetch_routes([origin, via, destination], alternatives=False)
+        ]
     except (osrm.NoRouteError, ExternalServiceError) as exc:
         logger.info("via route through %s skipped: %s", via, exc)
         return None
@@ -134,7 +169,9 @@ def build_route_options(origin: LonLat, destination: LonLat) -> list[RouteOption
     Routes that board a ferry are dropped (trucks are planned on roads only).
     """
     candidates = [
-        c for c in osrm.fetch_routes([origin, destination], alternatives=True) if not c.uses_ferry
+        as_truck(c)
+        for c in osrm.fetch_routes([origin, destination], alternatives=True)
+        if not c.uses_ferry
     ]
     if not candidates:
         raise osrm.NoRouteError(FERRY_ONLY)
@@ -223,6 +260,25 @@ def _place_scenario(kind: str, route: RouteOption, checkpoints: Sequence[Checkpo
 # --------------------------------------------------------------------------- plan
 
 
+def place_stops(route: RouteCandidate, departure: datetime) -> list[PlacedStop]:
+    """Hours-of-service stops on a route: where the truck is and when it stops."""
+    placed: list[PlacedStop] = []
+    stops = hos_stops(route.duration_s)
+    for stop in stops:
+        distance_m, position = locate(route.coords, route.segment_durations_s, stop.driving_s)
+        start = departure + timedelta(seconds=clock_s(stop.driving_s, stops))
+        placed.append(
+            PlacedStop(
+                kind=stop.kind,
+                distance_m=distance_m,
+                position=position,
+                start=start,
+                end=start + timedelta(seconds=stop.duration_s),
+            )
+        )
+    return placed
+
+
 def analyse_route(
     route: RouteOption,
     checkpoints: Sequence[Checkpoint],
@@ -242,7 +298,7 @@ def analyse_route(
             ScoredSegment(a.checkpoint.represented_m, a.assessment.level if a.assessment else None)
             for a in assessed
         ],
-        duration_s=candidate.duration_s,
+        duration_s=route.trip_s,
         distance_m=candidate.distance_m,
     )
     return RouteAnalysis(route=route, checkpoints=assessed, score=score)
@@ -258,6 +314,10 @@ def plan_trip(request: TripRequest, now: datetime | None = None) -> TripPlan:
     if len(routes) < WANTED_ROUTES:
         warnings.append(fewer_routes_warning(len(routes)))
 
+    for route in routes:
+        if request.hours_of_service:
+            route.stops = place_stops(route.candidate, request.departure)
+
     # Sample every interval first so one batched weather request covers everything.
     sampled = {
         (route.id, interval): sample_checkpoints(
@@ -265,6 +325,7 @@ def plan_trip(request: TripRequest, now: datetime | None = None) -> TripPlan:
             route.candidate.segment_durations_s,
             interval,
             request.departure,
+            hos_stops(route.candidate.duration_s) if request.hours_of_service else (),
         )
         for route in routes
         for interval in request.intervals

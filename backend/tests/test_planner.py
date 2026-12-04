@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import itertools
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
@@ -279,6 +280,48 @@ class TestPlanTrip:
             assert abs((c.sample.valid_time - c.checkpoint.eta).total_seconds()) <= 1800
         total = sum(c.checkpoint.represented_m for c in cps)
         assert total == pytest.approx(route_a.route.candidate.distance_m)
+
+    @respx.mock
+    def test_truck_speed_cap_and_hours_of_service(
+        self, departure: datetime, day_start: datetime
+    ) -> None:
+        """OSRM's car time (80 mph) is capped to 65 mph; a long trip gets a break and a
+        10 h rest, which push the later checkpoints' ETAs and the trip time."""
+        far = (-86.0, 35.0)  # ~790 mi due east
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            wps = parse_waypoints(request)
+            coords = through(*([wps[0], far] if len(wps) == 2 else [wps[0], wps[1], far]))
+            return httpx.Response(200, json=osrm_response(osrm_route_json(coords, mph=80)))
+
+        respx.get(url__startswith=OSRM).mock(side_effect=handler)
+        mock_weather(day_start, hours=24 * 4)
+        req = planner.TripRequest(
+            origin=planner.Location(*ORIGIN),
+            destination=planner.Location(*far),
+            departure=departure,
+            load_lb=30_000,
+            intervals=(50,),
+        )
+        plan = planner.plan_trip(req)
+        route = plan.routes[0]
+        miles = route.candidate.distance_m / 1609.344
+        assert route.drive_s == pytest.approx(miles / 65 * 3600, rel=1e-6)
+        assert [s.kind for s in route.stops] == ["break", "rest"]
+        assert route.trip_s == pytest.approx(route.drive_s + 10.5 * 3600)
+        rest = route.stops[1]
+        assert rest.end - rest.start == timedelta(hours=10)
+        analysis = next(r for r in plan.analyses[0].routes if r.route.id == route.id)
+        assert analysis.score.duration_s == pytest.approx(route.trip_s)
+        last = analysis.checkpoints[-1]
+        assert last.checkpoint.eta == departure + timedelta(seconds=route.trip_s)
+        assert last.sample is not None
+        # The weather is read for the hour the truck really gets there (after the rest).
+        assert abs((last.sample.valid_time - last.checkpoint.eta).total_seconds()) <= 1800
+
+        no_hos = planner.plan_trip(replace(req, hours_of_service=False))
+        assert no_hos.routes[0].stops == []
+        assert no_hos.routes[0].trip_s == pytest.approx(route.drive_s)
 
     @respx.mock
     def test_beyond_forecast_horizon_is_unknown(

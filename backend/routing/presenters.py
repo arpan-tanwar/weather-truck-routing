@@ -51,7 +51,19 @@ def route_json(route: RouteOption) -> dict[str, Any]:
         "source": c.source,
         "tags": route.tags,
         "distance_mi": round(meters_to_miles(c.distance_m), 1),
-        "duration_s": round(c.duration_s),
+        "drive_s": round(route.drive_s),
+        "duration_s": round(route.trip_s),
+        "stops": [
+            {
+                "kind": stop.kind,
+                "mile": round(meters_to_miles(stop.distance_m), 1),
+                "lon": round(stop.position[0], 5),
+                "lat": round(stop.position[1], 5),
+                "start": iso(stop.start),
+                "end": iso(stop.end),
+            }
+            for stop in route.stops
+        ],
         "geometry": _line(simplify(c.coords, DISPLAY_TOLERANCE_DEG)),
     }
 
@@ -213,6 +225,7 @@ def plan_json(plan: TripPlan) -> dict[str, Any]:
             "departure": iso(req.departure),
             "load_weight_lb": req.load_lb,
             "intervals_miles": list(req.intervals),
+            "hours_of_service": req.hours_of_service,
         },
         "routes": [route_json(r) for r in plan.routes],
         "analyses": {str(a.interval_miles): interval_json(a) for a in plan.analyses},

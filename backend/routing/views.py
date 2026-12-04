@@ -111,6 +111,7 @@ class PlanView(APIView):
                     load_lb=data["load_weight_lb"],
                     intervals=tuple(data["intervals_miles"]),
                     scenario=data.get("scenario"),
+                    hours_of_service=data["hours_of_service"],
                 )
             )
         except PlaceError as exc:

@@ -149,9 +149,13 @@ class TestPlan:
         assert res.status_code == 200, res.content
         data = res.json()
         assert [r["id"] for r in data["routes"]] == ["A", "B", "C"]
+        assert data["request"]["hours_of_service"] is True
         for route in data["routes"]:
             assert route["distance_mi"] > 0
             assert route["duration_s"] > 0
+            # A ~5 h trip: no hours-of-service stop, so trip time == driving time.
+            assert route["stops"] == []
+            assert route["duration_s"] == route["drive_s"]
             assert len(route["geometry"]) >= 2
         assert set(data["analyses"]) == {"10", "25", "50"}
         ten = data["analyses"]["10"]
@@ -189,6 +193,13 @@ class TestPlan:
         assert data["thresholds"]["wind"][0]["value"] == 25.0
         assert len(data["corridor"]) == 3
         assert data["stats"]["weather_points"] > 0
+
+    def test_hours_of_service_can_be_turned_off(
+        self, api: Client, departure: datetime, mocked: Any
+    ) -> None:
+        res = post(api, PLAN, body(departure, hours_of_service=False))
+        assert res.status_code == 200
+        assert res.json()["request"]["hours_of_service"] is False
 
     def test_interval_subset(self, api: Client, departure: datetime, mocked: Any) -> None:
         res = post(api, PLAN, body(departure, intervals_miles=[50, 25, 50]))
