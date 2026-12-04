@@ -146,6 +146,33 @@ class TestRouteOptions:
         assert len(calls) == 4
 
     @respx.mock
+    def test_via_routes_that_turn_back_are_rejected(self) -> None:
+        """A via route that drives out to the via point and turns back (a zig-zag off
+        the main road) is not offered; the planner tries the next offsets instead."""
+        calls: list[LonLat] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            wps = parse_waypoints(request)
+            if len(wps) == 2:
+                return httpx.Response(
+                    200, json=osrm_response(osrm_route_json(through(ORIGIN, DEST)))
+                )
+            calls.append(wps[1])
+            via = wps[1]
+            if len(calls) <= 2:  # first pair: straight out to the via, then back
+                coords = through(ORIGIN, (via[0], 35.0), via, (via[0] + 0.3, 35.0), DEST)
+                body = osrm_route_json(coords, legs=2, via_at=120, summary="FM 306")
+            else:
+                body = osrm_route_json(through(*wps), legs=2, summary="US 54")
+            return httpx.Response(200, json=osrm_response(body))
+
+        respx.get(url__startswith=OSRM).mock(side_effect=handler)
+        options = planner.build_route_options(ORIGIN, DEST)
+        assert len(options) == 3
+        assert len(calls) == 4
+        assert "FM 306" not in {o.candidate.summary for o in options}
+
+    @respx.mock
     def test_via_failures_are_skipped(self) -> None:
         def handler(request: httpx.Request) -> httpx.Response:
             if len(parse_waypoints(request)) == 3:
@@ -279,7 +306,7 @@ class TestPlanTrip:
         mock_weather(day_start)
         plan = planner.plan_trip(request(departure))
         assert len(plan.routes) == 1
-        assert "Only 1 distinct route" in plan.warnings[0]
+        assert plan.warnings[0].startswith("Only one route could be found for this trip.")
 
 
 class TestForecastWindow:

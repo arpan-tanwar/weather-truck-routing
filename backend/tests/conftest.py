@@ -58,13 +58,16 @@ def osrm_route_json(
     summary: str = "I 40",
     legs: int = 1,
     ferry: bool = False,
+    via_at: int | None = None,
 ) -> dict[str, Any]:
+    """OSRM's route JSON. With ``legs=2``, ``via_at`` is the vertex index of the via
+    point (default: the middle vertex)."""
     durations = constant_speed_durations(coords, mph)
     cum = cumulative_distances_m(coords)
     distances = [cum[i + 1] - cum[i] for i in range(len(coords) - 1)]
     # Split annotations across legs like OSRM does (joint vertex shared).
     leg_objs = []
-    per = max(1, len(durations) // legs)
+    per = via_at if via_at is not None else max(1, len(durations) // legs)
     for i in range(legs):
         lo = i * per
         hi = len(durations) if i == legs - 1 else (i + 1) * per

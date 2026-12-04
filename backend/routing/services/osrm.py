@@ -63,12 +63,19 @@ def parse_route(route: dict[str, Any], source: RouteSource) -> RouteCandidate:
     coords: list[LonLat] = [(float(c[0]), float(c[1])) for c in route["geometry"]["coordinates"]]
     durations: list[float] = []
     distances: list[float] = []
-    for leg in route.get("legs", []):
+    legs = route.get("legs", [])
+    for leg in legs:
         annotation = leg.get("annotation") or {}
         durations.extend(float(x) for x in annotation.get("duration", []))
         distances.extend(float(x) for x in annotation.get("distance", []))
     n_segments = len(coords) - 1
+    # Legs share their joint vertex, so the first leg's segment count is the
+    # index of the vertex where the route touches the via point.
+    via_index: int | None = None
+    if len(legs) > 1:
+        via_index = len((legs[0].get("annotation") or {}).get("duration", [])) or None
     if len(durations) != n_segments or len(distances) != n_segments:
+        via_index = None
         # Fall back to spreading the total duration proportionally to segment length.
         distances = [haversine_m(coords[i], coords[i + 1]) for i in range(n_segments)]
         total_m = sum(distances) or 1.0
@@ -81,6 +88,7 @@ def parse_route(route: dict[str, Any], source: RouteSource) -> RouteCandidate:
         summary=_summary(route),
         source=source,
         uses_ferry=_uses_ferry(route),
+        via_index=via_index,
     )
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import math
 
 import pytest
@@ -9,13 +10,17 @@ import pytest
 from routing.domain.corridor import build_corridor_grid, corridor_buffer_km
 from routing.domain.geo import LonLat, SegmentIndex, bearing_deg, haversine_m
 from routing.domain.routes import (
+    MIN_UNIQUE_M,
+    VIA_PLAN,
     RouteCandidate,
-    is_duplicate,
+    clean_via,
     overlap_fraction,
     point_along,
     remove_loops,
     resample,
     select_distinct,
+    too_similar,
+    turns_back_at_via,
     via_points,
 )
 from routing.services import weather
@@ -42,6 +47,79 @@ def bowed(offset_lat: float, mph: float = 60) -> RouteCandidate:
         bump = offset_lat * (1 - abs(2 * t - 1))  # triangle bump peaking at the midpoint
         out.append((lon, round(lat + bump, 6)))
     return candidate(out, mph, "via")
+
+
+def densify(*points: LonLat, step_deg: float = 0.005) -> list[LonLat]:
+    """A polyline through ``points`` with a vertex every ~``step_deg``."""
+    out: list[LonLat] = [points[0]]
+    for a, b in itertools.pairwise(points):
+        n = max(1, round(max(abs(b[0] - a[0]), abs(b[1] - a[1])) / step_deg))
+        out += [
+            (round(a[0] + (b[0] - a[0]) * i / n, 6), round(a[1] + (b[1] - a[1]) * i / n, 6))
+            for i in range(1, n + 1)
+        ]
+    return out
+
+
+# A short trip shaped like Austin → San Antonio's rejected Route C: the main road
+# runs east-west; the via detour leaves it, drives ~7 km NNE to a junction (the
+# apex), makes an exact out-and-back spur to the via point, then heads SSE
+# back to the main road ~5 km further on. Apex turn ≈ 140°.
+MAIN = densify((-100.0, 35.0), (-98.6, 35.0))
+LEAVE, APEX, TIP, REJOIN = (-99.5, 35.0), (-99.48, 35.06), (-99.48, 35.12), (-99.44, 35.0)
+
+
+def zigzag_via() -> RouteCandidate:
+    out = densify((-100.0, 35.0), LEAVE, APEX)
+    spur = densify(APEX, TIP)[1:]
+    back = [*list(reversed(spur))[1:], APEX]
+    rest = densify(APEX, REJOIN, (-98.6, 35.0))[1:]
+    coords = out + spur + back + rest
+    via_at = len(out) + len(spur) - 1  # the spur tip
+    cand = candidate(coords, source="via")
+    cand.via_index = via_at
+    return cand
+
+
+class TestTurnBacks:
+    def test_spur_is_cut_and_via_moves_to_the_apex(self) -> None:
+        cleaned = remove_loops(zigzag_via())
+        assert TIP not in cleaned.coords
+        assert cleaned.via_index is not None
+        assert cleaned.coords[cleaned.via_index] == APEX
+
+    def test_zigzag_detour_is_rejected(self) -> None:
+        """The reviewer's FM 306 case: after the spur is cut, the apex still reverses."""
+        cand = zigzag_via()
+        assert turns_back_at_via(remove_loops(cand))
+        assert clean_via(cand) is None
+
+    def test_zigzag_is_too_similar_to_the_main_road_anyway(self) -> None:
+        main = candidate(MAIN)
+        detour = remove_loops(zigzag_via())
+        shared = overlap_fraction(detour, main)
+        assert 0.8 <= shared < 1
+        assert (1 - shared) * detour.distance_m < MIN_UNIQUE_M
+        assert too_similar(detour, main)
+
+    def test_genuine_via_route_is_kept(self) -> None:
+        cand = bowed(0.5)
+        cand.via_index = len(cand.coords) // 2  # the apex of a gentle bow
+        assert clean_via(cand) is not None
+
+    def test_hairpin_far_from_the_via_does_not_count(self) -> None:
+        coords = densify((-100.0, 35.0), (-99.9, 35.0), (-99.95, 35.003), (-99.9, 35.006))
+        coords += densify((-99.9, 35.006), (-99.0, 35.006))[1:]
+        cand = candidate(coords, source="via")
+        cand.via_index = len(coords) - 20  # ~80 km past the hairpin
+        assert not turns_back_at_via(cand)
+        cand.via_index = 21  # at the hairpin itself
+        assert turns_back_at_via(cand)
+
+    def test_without_a_via_vertex_nothing_is_rejected(self) -> None:
+        cand = remove_loops(zigzag_via())
+        cand.via_index = None
+        assert not turns_back_at_via(cand)
 
 
 class TestRemoveLoops:
@@ -72,23 +150,41 @@ class TestOverlap:
         a = candidate(straight_line())
         b = candidate(straight_line())
         assert overlap_fraction(a, b) == pytest.approx(1.0)
-        assert is_duplicate(a, b)
+        assert too_similar(a, b)
 
     def test_tiny_jitter_is_duplicate(self) -> None:
         a = candidate(straight_line())
         b = candidate([(lon, lat + 0.0005) for lon, lat in straight_line()])  # ~55 m
-        assert is_duplicate(a, b)
+        assert too_similar(a, b)
 
     def test_divergent_route_is_distinct(self) -> None:
         a = candidate(straight_line())
         b = bowed(0.5)
         assert overlap_fraction(b, a) < 0.2
-        assert not is_duplicate(a, b)
+        assert not too_similar(b, a)
 
     def test_mostly_shared_but_long_detour_is_distinct(self) -> None:
         a = candidate(straight_line())
         b = bowed(0.25)
-        assert not is_duplicate(a, b)
+        assert not too_similar(b, a)
+
+    def test_mostly_shared_route_needs_enough_road_of_its_own(self) -> None:
+        """85 % shared: distinct on a long trip (68 km own road), not on a short one."""
+        long_main = candidate(straight_line())  # ~455 km
+        long_alt = candidate(
+            densify((-100.0, 35.0), (-97.6, 35.0), (-97.5, 35.25), (-97.3, 35.25))
+            + densify((-97.3, 35.25), (-97.2, 35.0), (-95.0, 35.0))[1:]
+        )
+        assert overlap_fraction(long_alt, long_main) >= 0.8
+        assert not too_similar(long_alt, long_main)
+
+        short_main = candidate(densify((-100.0, 35.0), (-99.0, 35.0)))  # ~91 km
+        short_alt = candidate(
+            densify((-100.0, 35.0), (-99.55, 35.0), (-99.52, 35.04), (-99.48, 35.04))
+            + densify((-99.48, 35.04), (-99.45, 35.0), (-99.0, 35.0))[1:]
+        )
+        assert overlap_fraction(short_alt, short_main) >= 0.8
+        assert too_similar(short_alt, short_main)
 
     def test_resample(self) -> None:
         pts = resample(straight_line(end_lon=-99), 1_000)
@@ -101,7 +197,7 @@ class TestViaPoints:
     def test_perpendicular_offsets_left_and_right(self) -> None:
         primary = candidate(straight_line())
         vias = via_points(primary)
-        assert len(vias) == 6
+        assert len(vias) == 2 * len(VIA_PLAN) == 10
         mid = point_along(primary.coords, 0.5)
         straight = haversine_m(primary.coords[0], primary.coords[-1])
         # First pair: 15 % of trip length, north and south of an east-west route.
@@ -111,6 +207,9 @@ class TestViaPoints:
             b = bearing_deg(mid, v)
             assert min(abs(b - 0), abs(b - 180), abs(b - 360)) < 2
         assert haversine_m(mid, vias[2]) == pytest.approx(0.30 * straight, rel=1e-3)
+        # Then a third and two thirds of the way along, 20 % out.
+        third = point_along(primary.coords, 1 / 3)
+        assert haversine_m(third, vias[4]) == pytest.approx(0.20 * straight, rel=1e-3)
 
     def test_point_along(self) -> None:
         line = [(0.0, 0.0), (1.0, 0.0)]

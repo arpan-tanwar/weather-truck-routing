@@ -16,7 +16,7 @@ from .domain.corridor import CorridorGrid, build_corridor_grid
 from .domain.forecast import ForecastSample, HourlyForecast, sample_at
 from .domain.geo import LonLat, simplify
 from .domain.risk import Assessment, assess
-from .domain.routes import RouteCandidate, remove_loops, select_distinct, via_points
+from .domain.routes import RouteCandidate, clean_via, select_distinct, via_points
 from .domain.sampling import ALLOWED_INTERVALS_MILES, Checkpoint, sample_checkpoints
 from .domain.scenario import PRESETS, Storm, apply_storm, place_storm
 from .domain.scoring import Recommendation, RouteScore, ScoredSegment, recommend, score_route
@@ -117,7 +117,10 @@ def _fetch_via(via: LonLat, origin: LonLat, destination: LonLat) -> RouteCandida
         return None
     if routes[0].uses_ferry:
         return None
-    return remove_loops(routes[0])
+    cleaned = clean_via(routes[0])
+    if cleaned is None:
+        logger.info("via route through %s skipped: it turns back on itself", via)
+    return cleaned
 
 
 def build_route_options(origin: LonLat, destination: LonLat) -> list[RouteOption]:
@@ -179,6 +182,15 @@ def _fetch_window(
     return weather.fetch_forecasts(points, *window)
 
 
+def fewer_routes_warning(found: int) -> str:
+    count = "Only one route" if found == 1 else f"Only {found} genuinely different routes"
+    return (
+        f"{count} could be found for this trip. Other candidates were rejected because they "
+        "shared most of their road with a route shown here, or doubled back on themselves "
+        "to reach a detour point."
+    )
+
+
 def stale_warning(stale_points: int) -> str:
     return (
         f"Open-Meteo is not answering right now, so {stale_points} forecast location(s) use "
@@ -236,10 +248,7 @@ def plan_trip(request: TripRequest, now: datetime | None = None) -> TripPlan:
 
     warnings: list[str] = []
     if len(routes) < WANTED_ROUTES:
-        warnings.append(
-            f"Only {len(routes)} distinct route(s) exist between these points; "
-            "all of them are shown."
-        )
+        warnings.append(fewer_routes_warning(len(routes)))
 
     # Sample every interval first so one batched weather request covers everything.
     sampled = {
