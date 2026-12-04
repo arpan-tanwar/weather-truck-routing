@@ -25,12 +25,13 @@ from .http import ExternalServiceError, get_json
 
 BATCH_SIZE = 100
 MAX_PARALLEL_BATCHES = 4
-FORECAST_CACHE_TTL_S = 30 * 60
+FORECAST_CACHE_TTL_S = 60 * 60
 HOURLY_VARIABLES = "wind_speed_10m,wind_gusts_10m,rain,showers,snowfall,temperature_2m"
-# Weather is fetched at the nearest node of this lon/lat grid (≈5.5 km in latitude):
-# finer than the forecast models' effective resolution, and it lets nearby
-# checkpoints of different routes/intervals share one cached forecast.
-SNAP_DEG = 0.05
+# Weather is fetched at the nearest node of a 0.1° lon/lat lattice (a checkpoint is
+# at most ~5.5 km from its node), comparable to the resolution of the global models
+# behind Open-Meteo. Nearby checkpoints of different routes and intervals then share
+# one cached forecast, which keeps a plan well inside the free API quota.
+SNAP_DEG = 0.1
 
 
 def snap(point: LonLat) -> LonLat:
@@ -92,6 +93,8 @@ def _fetch_batch(points: Sequence[LonLat], start: date, end: date) -> list[Hourl
         "start_date": start.isoformat(),
         "end_date": end.isoformat(),
     }
+    if settings.OPEN_METEO_API_KEY:
+        params["apikey"] = settings.OPEN_METEO_API_KEY
     url = f"{settings.OPEN_METEO_BASE_URL.rstrip('/')}/v1/forecast"
     data = get_json("Open-Meteo", url, params)
     if isinstance(data, dict):

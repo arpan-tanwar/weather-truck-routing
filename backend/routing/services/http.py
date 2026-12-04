@@ -52,6 +52,15 @@ def _retry_delay(attempt: int, response: httpx.Response | None) -> float:
     return min(delay, 5.0)
 
 
+def _rate_limit_reason(response: httpx.Response) -> str:
+    """Prefer the provider's own explanation (Open-Meteo says which quota was hit)."""
+    try:
+        reason = response.json().get("reason")
+    except (ValueError, AttributeError):
+        reason = None
+    return f"rate limited: {reason}" if isinstance(reason, str) and reason else "rate limited"
+
+
 def get_json(
     service: str,
     url: str,
@@ -81,7 +90,7 @@ def get_json(
                     raise ExternalServiceError(service, "invalid JSON response", status) from exc
             if status not in RETRYABLE_STATUSES:
                 raise ExternalServiceError(service, f"unexpected HTTP {status}", status)
-            last_error = "rate limited" if status == 429 else f"HTTP {status}"
+            last_error = _rate_limit_reason(response) if status == 429 else f"HTTP {status}"
         if attempt < attempts - 1:
             delay = _retry_delay(attempt, response)
             logger.warning("%s %s, retrying in %.2fs", service, last_error, delay)

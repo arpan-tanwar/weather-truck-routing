@@ -1,0 +1,84 @@
+# Loom walkthrough script (about 8 minutes)
+
+Have the app running (`make dev`) with a fresh tab on http://127.0.0.1:5173, the repo open in your
+editor, and a terminal ready. Times are targets, not limits.
+
+Before recording, run one Dallas → Denver plan once so caches are warm and the demo is snappy.
+Optionally pick a second trip that has active weather that day (Denver → Salt Lake City in winter, or
+a route through a forecast storm) to show non-green risk.
+
+---
+
+## 1. The problem and the result (0:00–0:45)
+
+- "This is Headwind, a weather-aware routing tool for truck drivers. You give it a trip, a departure
+  time and a load weight; it compares three routes by the weather the truck will actually drive into
+  and recommends the safest one, balancing risk against drive time."
+- Point at the layout: map first, planner panel on the left, forecast timeline along the bottom.
+
+## 2. Planning a trip (0:45–2:00)
+
+- Type "Dallas" in From and pick Dallas, Texas from the suggestions (debounced, keyboard-accessible).
+  Same for Denver.
+- Departure defaults to the next full hour. Change the load from 34,000 to 44,000 lb and read the hint:
+  "Over 40,000 lb: 35–44 mph wind counts as Severe, 45 mph and up as No Travel." The hint tracks the
+  same load rules the backend applies.
+- Press Plan routes. Narrate the progress steps: finding three distinct routes, sampling checkpoints,
+  fetching each checkpoint's forecast for the hour you arrive, scoring.
+
+## 3. Reading the recommendation (2:00–3:15)
+
+- Read the headline ("Take Route B") and the reasons, one sentence per competitor, each naming the
+  criterion that decided it: "Fewer High miles than Route A: 0.0 mi vs 25.0 mi" or "Faster than
+  Route C".
+- Explain the ranking order: No Travel miles first (a route with any is not drivable), then Severe
+  miles, High miles, average risk, drive time.
+- Walk through a route card: distance, drive time, arrival, the stacked bar of miles per level, Severe /
+  High miles and average risk.
+- Toggle 10 / 25 / 50 mi. "All three intervals come back in one response, so this is instant; with
+  10-mile sampling a short storm is less likely to slip between checkpoints."
+
+## 4. The map and checkpoints (3:15–4:30)
+
+- Click another route on the map or its card to select it; its checkpoints appear colored by risk.
+- Click a checkpoint: ETA, wind, gusts, rain and snow rates, temperature, the level, and why
+  ("Severe because of the load rule"). Mention gusts are shown for context; the rules use sustained wind.
+- Open "Show N checkpoints" in the card: the same data as a keyboard-friendly list; clicking a row flies
+  the map there.
+
+## 5. Heatmap and timeline (4:30–5:45)
+
+- Drag the timeline from Depart to +48h. "The 49 hourly frames for the corridor are downloaded once;
+  scrubbing just swaps prebuilt frames on the GPU layer, so it never touches the network."
+- Point at the truck marker moving along the selected route and the risk ribbon above the slider: the
+  risk at the truck's position for each hour, ending at arrival.
+- Press play. Switch the heatmap between Risk, Wind, Rain and Snow and note the legend's thresholds.
+- Optionally show the light basemap toggle and a phone-width window (map on top, planner as a sheet).
+
+## 6. Under the hood (5:45–7:45)
+
+Open the editor:
+
+- `backend/routing/domain/risk.py`: the threshold table as data, with the boundary decisions in the
+  docstring (shared endpoints go to the higher level, rain 1.00 and snow 3.0 are Severe, load rules are
+  strict > and only escalate).
+- `domain/sampling.py`: checkpoints by cumulative distance, ETAs from OSRM's per-segment durations, and
+  each checkpoint owning half the road to its neighbours so miles add up exactly.
+- `domain/forecast.py`: instantaneous values from the nearest hour, rain and snow from the hourly bucket
+  that contains the ETA; snowfall arrives in centimetres and is converted.
+- `domain/routes.py` + `planner.build_route_options`: OSRM often returns one route, so via points offset
+  left and right of the midpoint fill the gap, spurs are removed and near-duplicates (≥ 90 % overlap)
+  are rejected.
+- `domain/scoring.py`: the lexicographic key, with No Travel miles as the pre-criterion.
+- Frontend: `map/MapView.tsx` creates layers once and updates sources imperatively; `lib/hourStore.ts`
+  keeps the slider hour outside React so scrubbing doesn't re-render the app.
+
+## 7. Quality and deployment (7:45–8:30)
+
+- Terminal: `make test` (pytest + Vitest) and mention `make e2e`, which drives the real stack with
+  Playwright: three routes, interval switching without a request, popups, zero network requests while
+  scrubbing (with a timing measurement), mobile layout.
+- Deployment: one Docker image where Django serves the API and the built React app; `render.yaml` for
+  Render, notes for a split Vercel/Netlify frontend.
+- Close with the trade-offs: car-profile routing (no truck restrictions or rest breaks), the free API
+  quotas and how to swap in a commercial Open-Meteo key or self-hosted OSRM.

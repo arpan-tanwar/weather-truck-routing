@@ -56,7 +56,7 @@ def _grid(lines: Sequence[Sequence[LonLat]], spacing_km: float, buffer_km: float
 
 
 def build_corridor_grid(
-    lines: Sequence[Sequence[LonLat]], max_points: int = 360, min_spacing_km: float = 6.0
+    lines: Sequence[Sequence[LonLat]], max_points: int = 300, min_spacing_km: float = 6.0
 ) -> CorridorGrid:
     lines = [line for line in lines if len(line) >= 2]
     if not lines:

@@ -28,3 +28,6 @@ frontend/playwright/.cache/
 .idea/
 .vscode/
 *.log
+
+# Local API response cache
+backend/.cache/

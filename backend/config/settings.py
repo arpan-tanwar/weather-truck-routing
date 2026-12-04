@@ -60,21 +60,23 @@ TEMPLATES = [
     }
 ]
 
-# Caching of third-party responses. Defaults to per-process memory; set
-# CACHE_DIR to share a file cache between gunicorn workers.
-_cache_dir = os.environ.get("CACHE_DIR")
+# Caching of third-party responses (routes, forecasts, geocoding). A file cache
+# survives restarts and is shared by gunicorn workers; set CACHE_BACKEND=locmem
+# for a per-process memory cache instead.
+CACHE_DIR = os.environ.get("CACHE_DIR", str(BASE_DIR / ".cache"))
 CACHES = {
     "default": (
         {
-            "BACKEND": "django.core.cache.backends.filebased.FileBasedCache",
-            "LOCATION": _cache_dir,
-            "OPTIONS": {"MAX_ENTRIES": 20_000},
-        }
-        if _cache_dir
-        else {
             "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
             "LOCATION": "wtr",
             "OPTIONS": {"MAX_ENTRIES": 20_000},
+        }
+        if os.environ.get("CACHE_BACKEND", "file") == "locmem"
+        else {
+            "BACKEND": "django.core.cache.backends.filebased.FileBasedCache",
+            "LOCATION": CACHE_DIR,
+            "TIMEOUT": 3600,
+            "OPTIONS": {"MAX_ENTRIES": 50_000, "CULL_FREQUENCY": 4},
         }
     )
 }
@@ -90,6 +92,9 @@ STATIC_URL = "/static/"
 FRONTEND_DIST_DIR = Path(os.environ.get("FRONTEND_DIST_DIR", REPO_DIR / "frontend" / "dist"))
 WHITENOISE_ROOT = FRONTEND_DIST_DIR if FRONTEND_DIST_DIR.exists() else None
 WHITENOISE_MAX_AGE = 3600
+WHITENOISE_INDEX_FILE = True
+# Vite emits content-hashed files under /assets/: cache them forever.
+WHITENOISE_IMMUTABLE_FILE_TEST = r"^/?assets/"
 
 CORS_ALLOWED_ORIGINS = env_list(
     "CORS_ALLOWED_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173"
@@ -116,7 +121,9 @@ HTTP_TIMEOUT_S = float(os.environ.get("HTTP_TIMEOUT_S", "20"))
 HTTP_RETRIES = int(os.environ.get("HTTP_RETRIES", "3"))
 HTTP_RETRY_BASE_DELAY_S = float(os.environ.get("HTTP_RETRY_BASE_DELAY_S", "0.5"))
 OSRM_BASE_URL = os.environ.get("OSRM_BASE_URL", "https://router.project-osrm.org")
+# With a commercial key, also set OPEN_METEO_BASE_URL=https://customer-api.open-meteo.com
 OPEN_METEO_BASE_URL = os.environ.get("OPEN_METEO_BASE_URL", "https://api.open-meteo.com")
+OPEN_METEO_API_KEY = os.environ.get("OPEN_METEO_API_KEY", "")
 PHOTON_BASE_URL = os.environ.get("PHOTON_BASE_URL", "https://photon.komoot.io")
 NOMINATIM_BASE_URL = os.environ.get("NOMINATIM_BASE_URL", "https://nominatim.openstreetmap.org")
 

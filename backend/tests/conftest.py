@@ -25,6 +25,8 @@ def _test_settings(settings: Any) -> Iterator[None]:
     settings.NOMINATIM_BASE_URL = NOMINATIM
     settings.HTTP_RETRY_BASE_DELAY_S = 0.0
     settings.HTTP_RETRIES = 2
+    settings.OPEN_METEO_API_KEY = ""
+    settings.CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
     settings.REST_FRAMEWORK = {
         **settings.REST_FRAMEWORK,
         "DEFAULT_THROTTLE_RATES": {"plan": "1000/min", "geocode": "1000/min"},

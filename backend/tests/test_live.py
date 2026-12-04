@@ -13,6 +13,8 @@ import httpx
 import pytest
 from django.test import Client
 
+from routing.services import weather
+
 pytestmark = pytest.mark.live
 
 DALLAS = {"label": "Dallas, TX", "lat": 32.7767, "lon": -96.797}
@@ -58,8 +60,8 @@ def test_dallas_to_denver_plan_is_plausible() -> None:
     direct = httpx.get(
         "https://api.open-meteo.com/v1/forecast",
         params={
-            "latitude": round(round(cp["lat"] / 0.05) * 0.05, 4),
-            "longitude": round(round(cp["lon"] / 0.05) * 0.05, 4),
+            "latitude": weather.snap((cp["lon"], cp["lat"]))[1],
+            "longitude": weather.snap((cp["lon"], cp["lat"]))[0],
             "hourly": "wind_speed_10m,rain,showers,snowfall",
             "wind_speed_unit": "mph",
             "precipitation_unit": "inch",  # Open-Meteo's own conversion, independent of ours

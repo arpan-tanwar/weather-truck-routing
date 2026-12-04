@@ -53,6 +53,16 @@ class TestGetJson:
             get_json("svc", URL)
 
     @respx.mock
+    def test_rate_limit_reason_is_surfaced(self) -> None:
+        respx.get(URL).mock(
+            return_value=httpx.Response(
+                429, json={"error": True, "reason": "Hourly API request limit exceeded."}
+            )
+        )
+        with pytest.raises(ExternalServiceError, match="Hourly API request limit exceeded"):
+            get_json("svc", URL)
+
+    @respx.mock
     def test_timeouts_are_retried(self) -> None:
         route = respx.get(URL).mock(
             side_effect=[httpx.ReadTimeout("slow"), httpx.Response(200, json=[1])]
@@ -196,6 +206,18 @@ class TestWeather:
     def test_snap(self) -> None:
         assert weather.snap((-96.7971, 32.7767)) == (-96.8, 32.8)
         assert weather.snap((-96.824, 32.724)) == (-96.8, 32.7)
+        assert weather.snap((-104.96, 39.74)) == (-105.0, 39.7)
+
+    @respx.mock
+    def test_api_key_is_sent_when_configured(self, settings: Any) -> None:
+        settings.OPEN_METEO_API_KEY = "secret"
+        start = datetime(2030, 1, 1, tzinfo=UTC)
+        calls: list[Any] = []
+        respx.get(f"{OPEN_METEO}/v1/forecast").mock(
+            side_effect=weather_side_effect(start, 24, calls=calls)
+        )
+        weather.fetch_forecasts([(-100.0, 35.0)], date(2030, 1, 1), date(2030, 1, 1))
+        assert calls[0].url.params["apikey"] == "secret"
 
     @respx.mock
     def test_batches_and_caches(self) -> None:

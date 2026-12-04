@@ -289,7 +289,7 @@ class TestSpaFallback:
 
     def test_missing_build(self, api: Client, settings: Any, tmp_path: Path) -> None:
         settings.FRONTEND_DIST_DIR = tmp_path / "missing"
-        assert api.get("/").status_code == 404
+        assert api.get("/some/client/route").status_code == 404
 
     def test_api_404_is_not_spa(self, api: Client) -> None:
         assert api.get("/api/nope").status_code == 404
