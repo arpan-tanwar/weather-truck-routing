@@ -31,6 +31,7 @@ from .geo import (
     haversine_m,
     interpolate,
 )
+from .naming import RoadStep
 
 RouteSource = Literal["primary", "alternative", "via"]
 
@@ -72,6 +73,8 @@ class RouteCandidate:
     uses_ferry: bool = False
     # Vertex where the route touches its via point (None: no via, or unknown).
     via_index: int | None = None
+    # The roads driven, step by step (for naming the route).
+    road_steps: tuple[RoadStep, ...] = ()
     _index: SegmentIndex | None = field(default=None, repr=False, compare=False)
 
     @property

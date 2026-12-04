@@ -8,6 +8,7 @@ from typing import Any
 from django.conf import settings
 
 from ..domain.geo import LonLat, haversine_m
+from ..domain.naming import RoadStep, split_refs
 from ..domain.routes import RouteCandidate, RouteSource
 from .http import ExternalServiceError, cache_key, cached, get_json
 
@@ -51,6 +52,19 @@ def _summary(route: dict[str, Any]) -> str:
     return ", ".join(names[:3])
 
 
+def _road_steps(route: dict[str, Any]) -> tuple[RoadStep, ...]:
+    return tuple(
+        RoadStep(
+            refs=split_refs(step.get("ref")),
+            name=(step.get("name") or "").strip(),
+            distance_m=float(step.get("distance") or 0.0),
+        )
+        for leg in route.get("legs", [])
+        for step in leg.get("steps") or []
+        if step.get("mode", "driving") == "driving"
+    )
+
+
 def _uses_ferry(route: dict[str, Any]) -> bool:
     return any(
         step.get("mode") == "ferry"
@@ -89,6 +103,7 @@ def parse_route(route: dict[str, Any], source: RouteSource) -> RouteCandidate:
         source=source,
         uses_ferry=_uses_ferry(route),
         via_index=via_index,
+        road_steps=_road_steps(route),
     )
 
 

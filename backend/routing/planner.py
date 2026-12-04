@@ -15,6 +15,7 @@ from datetime import UTC, date, datetime, timedelta
 from .domain.corridor import CorridorGrid, build_corridor_grid
 from .domain.forecast import ForecastSample, HourlyForecast, sample_at
 from .domain.geo import LonLat, simplify
+from .domain.naming import distinct_names
 from .domain.risk import Assessment, assess
 from .domain.routes import RouteCandidate, clean_via, select_distinct, via_points
 from .domain.sampling import ALLOWED_INTERVALS_MILES, Checkpoint, sample_checkpoints
@@ -61,9 +62,13 @@ class RouteOption:
     id: str
     candidate: RouteCandidate
     tags: list[str] = field(default_factory=list)
+    # Main highways in driving order ("I-35", "US-287"), see domain.naming.
+    roads: list[str] = field(default_factory=list)
 
     @property
     def name(self) -> str:
+        if self.roads:
+            return "via " + ", ".join(self.roads)
         summary = self.candidate.summary
         return f"via {summary}" if summary else f"Route {self.id}"
 
@@ -147,7 +152,10 @@ def build_route_options(origin: LonLat, destination: LonLat) -> list[RouteOption
                     break
 
     chosen.sort(key=lambda c: c.duration_s)
-    options = [RouteOption(id=ROUTE_IDS[i], candidate=c) for i, c in enumerate(chosen)]
+    roads = distinct_names([c.road_steps for c in chosen])
+    options = [
+        RouteOption(id=ROUTE_IDS[i], candidate=c, roads=roads[i]) for i, c in enumerate(chosen)
+    ]
     if options:
         options[0].tags.append("fastest")
         min(options, key=lambda o: o.candidate.distance_m).tags.append("shortest")
