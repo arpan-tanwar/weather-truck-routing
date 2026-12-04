@@ -18,6 +18,7 @@ from .domain.geo import LonLat, simplify
 from .domain.risk import Assessment, assess
 from .domain.routes import RouteCandidate, remove_loops, select_distinct, via_points
 from .domain.sampling import ALLOWED_INTERVALS_MILES, Checkpoint, sample_checkpoints
+from .domain.scenario import PRESETS, Storm, apply_storm, place_storm
 from .domain.scoring import Recommendation, RouteScore, ScoredSegment, recommend, score_route
 from .services import osrm, weather
 from .services.http import ExternalServiceError
@@ -28,6 +29,10 @@ ROUTE_IDS = ("A", "B", "C")
 WANTED_ROUTES = 3
 FORECAST_HORIZON_DAYS = 15  # Open-Meteo serves today + 15 days (16 days total).
 HEATMAP_HOURS = 48
+# Every forecast request covers at least this many UTC days from the departure
+# date, so the plan (checkpoints) and the 48 h heatmap ask for the *same* window
+# and share cache entries for any node they have in common.
+MIN_WINDOW_DAYS = 3
 
 
 @dataclass(frozen=True)
@@ -48,6 +53,7 @@ class TripRequest:
     departure: datetime  # timezone-aware
     load_lb: float
     intervals: tuple[int, ...] = ALLOWED_INTERVALS_MILES
+    scenario: str | None = None  # what-if storm preset (see domain.scenario)
 
 
 @dataclass
@@ -90,6 +96,8 @@ class TripPlan:
     analyses: list[IntervalAnalysis]
     warnings: list[str]
     weather_points: int
+    storm: Storm | None = None
+    stale_points: int = 0
 
 
 # --------------------------------------------------------------------------- routes
@@ -136,20 +144,45 @@ def _floor_hour(t: datetime) -> datetime:
 
 
 def forecast_date_range(start: datetime, end: datetime, today: date) -> tuple[date, date] | None:
-    """UTC date range to request, clipped to the forecast horizon (``None`` if fully beyond)."""
+    """UTC date range to request, clipped to the forecast horizon (``None`` if fully beyond).
+
+    The range starts on the departure date and spans at least ``MIN_WINDOW_DAYS``,
+    so requests for the same departure day share one cache key per location.
+    """
     last = today + timedelta(days=FORECAST_HORIZON_DAYS)
     first = max(start.astimezone(UTC).date(), today)
-    stop = min(end.astimezone(UTC).date(), last)
+    stop = min(max(end.astimezone(UTC).date(), first + timedelta(MIN_WINDOW_DAYS - 1)), last)
     return (first, stop) if first <= stop else None
 
 
 def _fetch_window(
     points: Sequence[LonLat], start: datetime, end: datetime, now: datetime
-) -> dict[LonLat, HourlyForecast]:
+) -> weather.ForecastSet:
     window = forecast_date_range(start, end, now.astimezone(UTC).date())
     if window is None or not points:
-        return {}
+        return weather.ForecastSet()
     return weather.fetch_forecasts(points, *window)
+
+
+def stale_warning(stale_points: int) -> str:
+    return (
+        f"Open-Meteo is not answering right now, so {stale_points} forecast location(s) use "
+        "the last copy fetched (up to 6 hours old)."
+    )
+
+
+def scenario_warning(storm: Storm) -> str:
+    return (
+        f"Simulated weather: a synthetic {storm.preset.label.lower()} is overlaid on the real "
+        "forecast to demonstrate the risk engine. Do not use this plan for dispatch."
+    )
+
+
+def _place_scenario(kind: str, route: RouteOption, checkpoints: Sequence[Checkpoint]) -> Storm:
+    """Centre the storm where the fastest route's truck is halfway, when it gets there."""
+    half = route.candidate.distance_m / 2
+    anchor = min(checkpoints, key=lambda cp: abs(cp.distance_m - half))
+    return place_storm(kind, anchor.position, anchor.eta, route.candidate.distance_m / 1000)
 
 
 # --------------------------------------------------------------------------- plan
@@ -207,9 +240,17 @@ def plan_trip(request: TripRequest, now: datetime | None = None) -> TripPlan:
     all_checkpoints = [cp for cps in sampled.values() for cp in cps]
     points = sorted({weather.snap(cp.position) for cp in all_checkpoints})
     last_eta = max(cp.eta for cp in all_checkpoints)
-    forecasts = _fetch_window(
+    fetched = _fetch_window(
         points, _floor_hour(request.departure), last_eta + timedelta(hours=1), now
     )
+    if fetched.stale_points:
+        warnings.append(stale_warning(fetched.stale_points))
+    storm: Storm | None = None
+    if request.scenario:
+        finest = min(request.intervals)
+        storm = _place_scenario(request.scenario, routes[0], sampled[(routes[0].id, finest)])
+        warnings.insert(0, scenario_warning(storm))
+    forecasts = apply_storm(storm, dict(fetched))
 
     analyses: list[IntervalAnalysis] = []
     for interval in request.intervals:
@@ -237,6 +278,8 @@ def plan_trip(request: TripRequest, now: datetime | None = None) -> TripPlan:
         analyses=analyses,
         warnings=warnings,
         weather_points=len(points),
+        storm=storm,
+        stale_points=fetched.stale_points,
     )
 
 
@@ -263,6 +306,8 @@ class Heatmap:
     grid: CorridorGrid
     times: list[datetime]
     cells: list[list[HeatmapCell]]  # [hour][point]
+    storm: Storm | None = None
+    stale_points: int = 0
 
 
 def build_heatmap(
@@ -271,12 +316,15 @@ def build_heatmap(
     load_lb: float,
     now: datetime | None = None,
     hours: int = HEATMAP_HOURS,
+    storm: Storm | None = None,
+    max_points: int = 250,
 ) -> Heatmap:
     now = now or datetime.now(UTC)
-    grid = build_corridor_grid(lines)
+    grid = build_corridor_grid(lines, max_points=max_points)
     base = _floor_hour(departure)
     times = [base + timedelta(hours=h) for h in range(hours + 1)]
-    forecasts = _fetch_window(grid.points, times[0], times[-1], now)
+    fetched = _fetch_window(grid.points, times[0], times[-1], now)
+    forecasts = apply_storm(storm, dict(fetched))
     empty = HeatmapCell(None, None, None, None)
     cells: list[list[HeatmapCell]] = []
     for t in times:
@@ -296,4 +344,9 @@ def build_heatmap(
                 )
             )
         cells.append(row)
-    return Heatmap(grid=grid, times=times, cells=cells)
+    return Heatmap(
+        grid=grid, times=times, cells=cells, storm=storm, stale_points=fetched.stale_points
+    )
+
+
+SCENARIOS = tuple(PRESETS)

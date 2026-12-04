@@ -63,6 +63,29 @@ class TestGetJson:
             get_json("svc", URL)
 
     @respx.mock
+    @pytest.mark.parametrize("limit", ["Hourly", "Daily"])
+    def test_exhausted_quota_is_not_retried(self, limit: str) -> None:
+        reason = f"{limit} API request limit exceeded. Please try again later."
+        route = respx.get(URL).mock(
+            return_value=httpx.Response(429, json={"error": True, "reason": reason})
+        )
+        with pytest.raises(ExternalServiceError, match=f"{limit} API request limit"):
+            get_json("svc", URL)
+        assert route.call_count == 1
+
+    @respx.mock
+    def test_minutely_limit_is_retried(self) -> None:
+        reason = "Minutely API request limit exceeded. Please try again in one minute."
+        route = respx.get(URL).mock(
+            side_effect=[
+                httpx.Response(429, json={"error": True, "reason": reason}),
+                httpx.Response(200, json={"ok": True}),
+            ]
+        )
+        assert get_json("svc", URL) == {"ok": True}
+        assert route.call_count == 2
+
+    @respx.mock
     def test_timeouts_are_retried(self) -> None:
         route = respx.get(URL).mock(
             side_effect=[httpx.ReadTimeout("slow"), httpx.Response(200, json=[1])]
@@ -268,6 +291,60 @@ class TestWeather:
 
     def test_no_points(self) -> None:
         assert weather.fetch_forecasts([], date(2030, 1, 1), date(2030, 1, 1)) == {}
+
+    @respx.mock
+    def test_successful_batches_are_cached_when_another_fails(self) -> None:
+        start = datetime(2030, 1, 1, tzinfo=UTC)
+        ok = weather_side_effect(start, 24)
+        failed_once: list[bool] = []
+
+        def flaky(request: httpx.Request) -> httpx.Response:
+            # The batch containing the westmost point fails the first time.
+            if request.url.params["longitude"].startswith("-100.0000") and not failed_once:
+                failed_once.append(True)
+                return httpx.Response(400)
+            return ok(request)
+
+        route = respx.get(f"{OPEN_METEO}/v1/forecast").mock(side_effect=flaky)
+        points = [(round(-100 + i * 0.05, 4), 35.0) for i in range(150)]
+        day = date(2030, 1, 1)
+        with pytest.raises(ExternalServiceError):
+            weather.fetch_forecasts(points, day, day)
+        assert route.call_count == 2
+        out = weather.fetch_forecasts(points, day, day)
+        assert len(out) == 150
+        assert route.call_count == 3  # only the failed batch is asked again
+        assert out.stale_points == 0
+
+    @respx.mock
+    def test_stale_copies_are_served_when_open_meteo_fails(self, monkeypatch: Any) -> None:
+        start = datetime(2030, 1, 1, tzinfo=UTC)
+        route = respx.get(f"{OPEN_METEO}/v1/forecast").mock(
+            side_effect=weather_side_effect(start, 24)
+        )
+        points = [(-100.0, 35.0), (-99.0, 35.0)]
+        day = date(2030, 1, 1)
+        clock = [1_000_000.0]
+        monkeypatch.setattr(weather.time, "time", lambda: clock[0])
+        first = weather.fetch_forecasts(points, day, day)
+
+        # Fresh for an hour: no new request.
+        clock[0] += weather.FORECAST_FRESH_S - 1
+        weather.fetch_forecasts(points, day, day)
+        assert route.call_count == 1
+
+        # Past an hour the copy is refreshed; when that fails, it is served stale.
+        clock[0] += 2
+        reason = "Hourly API request limit exceeded. Please try again in the next hour."
+        route.mock(side_effect=None, return_value=httpx.Response(429, json={"reason": reason}))
+        out = weather.fetch_forecasts(points, day, day)
+        assert route.call_count == 2
+        assert out.stale_points == 2
+        assert out[(-100.0, 35.0)] == first[(-100.0, 35.0)]
+
+        # A point never fetched before cannot be served stale: the error surfaces.
+        with pytest.raises(ExternalServiceError, match="Hourly API request limit"):
+            weather.fetch_forecasts([*points, (-98.0, 35.0)], day, day)
 
 
 PHOTON_BODY = {

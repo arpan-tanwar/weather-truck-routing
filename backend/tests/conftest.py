@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from typing import Any
 
 import pytest
@@ -119,6 +119,11 @@ def hourly_payload(
 @pytest.fixture
 def departure() -> datetime:
     return (datetime.now(UTC) + timedelta(hours=2)).replace(minute=0, second=0, microsecond=0)
+
+
+@pytest.fixture
+def day_start(departure: datetime) -> datetime:
+    return datetime.combine(departure.date(), time(0), tzinfo=UTC)
 
 
 def weather_side_effect(

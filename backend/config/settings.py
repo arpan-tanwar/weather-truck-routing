@@ -17,6 +17,9 @@ def env_list(name: str, default: str = "") -> list[str]:
     return [item.strip() for item in os.environ.get(name, default).split(",") if item.strip()]
 
 
+# Vercel sets VERCEL=1 in builds and functions (and VERCEL_URL to the deployment host).
+ON_VERCEL = bool(os.environ.get("VERCEL"))
+
 DEBUG = env_bool("DJANGO_DEBUG", False)
 SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "")
 if not SECRET_KEY:
@@ -26,6 +29,11 @@ if not SECRET_KEY:
 
 ALLOWED_HOSTS = env_list("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1,[::1],testserver")
 CSRF_TRUSTED_ORIGINS = env_list("DJANGO_CSRF_TRUSTED_ORIGINS")
+if ON_VERCEL:
+    # Preview and production deployments live on *.vercel.app (plus any custom
+    # domain listed in DJANGO_ALLOWED_HOSTS). The API is same-origin with the SPA.
+    ALLOWED_HOSTS += [".vercel.app"]
+    ALLOWED_HOSTS += [h for h in (os.environ.get("VERCEL_URL"),) if h]
 
 INSTALLED_APPS = [
     "django.contrib.contenttypes",
@@ -60,26 +68,44 @@ TEMPLATES = [
     }
 ]
 
-# Caching of third-party responses (routes, forecasts, geocoding). A file cache
-# survives restarts and is shared by gunicorn workers; set CACHE_BACKEND=locmem
-# for a per-process memory cache instead.
+# Caching of third-party responses (routes, forecasts, geocoding).
+#
+# * CACHE_URL / REDIS_URL / KV_URL (redis:// or rediss://): a cache shared by every
+#   process and serverless instance. Recommended on Vercel (e.g. Upstash Redis).
+# * CACHE_BACKEND=file (default locally and in Docker): survives restarts and is
+#   shared by gunicorn workers.
+# * CACHE_BACKEND=locmem (default on Vercel, whose disk is read-only apart from
+#   /tmp): per-instance memory; warm instances still reuse it between requests.
 CACHE_DIR = os.environ.get("CACHE_DIR", str(BASE_DIR / ".cache"))
-CACHES = {
-    "default": (
-        {
-            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
-            "LOCATION": "wtr",
-            "OPTIONS": {"MAX_ENTRIES": 20_000},
-        }
-        if os.environ.get("CACHE_BACKEND", "file") == "locmem"
-        else {
-            "BACKEND": "django.core.cache.backends.filebased.FileBasedCache",
-            "LOCATION": CACHE_DIR,
-            "TIMEOUT": 3600,
-            "OPTIONS": {"MAX_ENTRIES": 50_000, "CULL_FREQUENCY": 4},
-        }
-    )
+CACHE_URL = next(
+    (os.environ[k] for k in ("CACHE_URL", "REDIS_URL", "KV_URL") if os.environ.get(k)), ""
+)
+CACHE_BACKEND = os.environ.get(
+    "CACHE_BACKEND", "redis" if CACHE_URL else ("locmem" if ON_VERCEL else "file")
+)
+_CACHE_OPTIONS: dict[str, dict[str, object]] = {
+    "redis": {
+        "BACKEND": "django.core.cache.backends.redis.RedisCache",
+        "LOCATION": CACHE_URL,
+        "TIMEOUT": 6 * 3600,
+        "OPTIONS": {"socket_connect_timeout": 2, "socket_timeout": 2},
+    },
+    "locmem": {
+        "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+        "LOCATION": "wtr",
+        "TIMEOUT": 6 * 3600,
+        "OPTIONS": {"MAX_ENTRIES": 20_000},
+    },
+    "file": {
+        "BACKEND": "django.core.cache.backends.filebased.FileBasedCache",
+        "LOCATION": CACHE_DIR,
+        "TIMEOUT": 6 * 3600,
+        "OPTIONS": {"MAX_ENTRIES": 50_000, "CULL_FREQUENCY": 4},
+    },
 }
+if CACHE_BACKEND not in _CACHE_OPTIONS:
+    raise RuntimeError(f"CACHE_BACKEND must be one of {sorted(_CACHE_OPTIONS)}")
+CACHES = {"default": _CACHE_OPTIONS[CACHE_BACKEND]}
 
 LANGUAGE_CODE = "en-us"
 TIME_ZONE = "UTC"
@@ -117,13 +143,18 @@ HTTP_USER_AGENT = os.environ.get(
     "HTTP_USER_AGENT",
     "weather-truck-routing/1.0 (+https://github.com/; demo app for truck route weather risk)",
 )
-HTTP_TIMEOUT_S = float(os.environ.get("HTTP_TIMEOUT_S", "20"))
-HTTP_RETRIES = int(os.environ.get("HTTP_RETRIES", "3"))
+# Serverless functions have a hard time limit (vercel.json sets 60 s), so retries
+# there are fewer and shorter: worst case ~3 × 10 s per upstream call.
+HTTP_TIMEOUT_S = float(os.environ.get("HTTP_TIMEOUT_S", "10" if ON_VERCEL else "20"))
+HTTP_RETRIES = int(os.environ.get("HTTP_RETRIES", "2" if ON_VERCEL else "3"))
 HTTP_RETRY_BASE_DELAY_S = float(os.environ.get("HTTP_RETRY_BASE_DELAY_S", "0.5"))
 OSRM_BASE_URL = os.environ.get("OSRM_BASE_URL", "https://router.project-osrm.org")
 # With a commercial key, also set OPEN_METEO_BASE_URL=https://customer-api.open-meteo.com
 OPEN_METEO_BASE_URL = os.environ.get("OPEN_METEO_BASE_URL", "https://api.open-meteo.com")
 OPEN_METEO_API_KEY = os.environ.get("OPEN_METEO_API_KEY", "")
+# Heatmap nodes per trip. Each node is one Open-Meteo "location call" (cached and
+# shared across trips on a 0.1° lattice); see README "Weather API quota".
+HEATMAP_MAX_POINTS = int(os.environ.get("HEATMAP_MAX_POINTS", "250"))
 PHOTON_BASE_URL = os.environ.get("PHOTON_BASE_URL", "https://photon.komoot.io")
 NOMINATIM_BASE_URL = os.environ.get("NOMINATIM_BASE_URL", "https://nominatim.openstreetmap.org")
 

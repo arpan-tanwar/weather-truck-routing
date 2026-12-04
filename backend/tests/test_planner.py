@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import itertools
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -64,11 +64,6 @@ def storm_on_direct_route(lon: float, lat: float) -> dict[str, Any]:
     if lat > 35.4:
         return {"rain_mm": 3.0}  # 0.118 in/hr → Moderate
     return {}
-
-
-@pytest.fixture
-def day_start(departure: datetime) -> datetime:
-    return datetime.combine(departure.date(), time(0), tzinfo=UTC)
 
 
 def mock_weather(day_start: datetime, conditions: Any = calm, hours: int = 72) -> None:
@@ -261,6 +256,14 @@ class TestForecastWindow:
             date(2030, 1, 10),
             date(2030, 1, 16),
         )
+
+    def test_spans_at_least_three_days_from_departure(self) -> None:
+        today = date(2030, 1, 1)
+        departure = datetime(2030, 1, 2, 23, tzinfo=UTC)
+        # A 6-hour trip and the 48 h heatmap request the same window → shared cache keys.
+        trip = planner.forecast_date_range(departure, departure + timedelta(hours=6), today)
+        heat = planner.forecast_date_range(departure, departure + timedelta(hours=48), today)
+        assert trip == heat == (date(2030, 1, 2), date(2030, 1, 4))
 
     def test_entirely_beyond_horizon(self) -> None:
         today = date(2030, 1, 1)

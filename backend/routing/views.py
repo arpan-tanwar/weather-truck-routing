@@ -6,6 +6,7 @@ import logging
 import time
 from typing import Any
 
+from django.conf import settings
 from rest_framework import status
 from rest_framework.request import Request
 from rest_framework.response import Response
@@ -88,6 +89,7 @@ class PlanView(APIView):
                     departure=data["departure"],
                     load_lb=data["load_weight_lb"],
                     intervals=tuple(data["intervals_miles"]),
+                    scenario=data.get("scenario"),
                 )
             )
         except LookupError as exc:
@@ -112,7 +114,11 @@ class HeatmapView(APIView):
         data = serializer.validated_data
         try:
             heatmap = planner.build_heatmap(
-                data["lines"], data["departure"], data["load_weight_lb"]
+                data["lines"],
+                data["departure"],
+                data["load_weight_lb"],
+                storm=data.get("scenario"),
+                max_points=settings.HEATMAP_MAX_POINTS,
             )
         except ExternalServiceError as exc:
             return upstream_error(exc)

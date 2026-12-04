@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 import pytest
 
 from routing.domain.corridor import build_corridor_grid, corridor_buffer_km
@@ -16,6 +18,7 @@ from routing.domain.routes import (
     select_distinct,
     via_points,
 )
+from routing.services import weather
 
 from .conftest import constant_speed_durations, straight_line
 
@@ -152,6 +155,25 @@ class TestCorridor:
         index = SegmentIndex(lines)
         for p in grid.points:
             assert index.distance_m(p, grid.buffer_km * 1000 + 1) <= grid.buffer_km * 1000 + 1
+
+    def test_nodes_sit_on_the_checkpoint_lattice(self) -> None:
+        lines = [straight_line(), bowed(0.5).coords]
+        grid = build_corridor_grid(lines, max_points=120)
+        for step in (grid.lon_step_deg, grid.lat_step_deg):
+            assert round(step / 0.1, 6).is_integer()
+        for lon, lat in grid.points:
+            # Every node is its own snapped weather location, so lookups are shared.
+            assert weather.snap((lon, lat)) == (lon, lat)
+            assert round(lon / grid.lon_step_deg, 6).is_integer()
+            assert round(lat / grid.lat_step_deg, 6).is_integer()
+        # East-west spacing matches north-south on the ground (to one lattice step).
+        cos_lat = math.cos(math.radians(35))
+        assert abs(grid.lon_step_deg * cos_lat - grid.lat_step_deg) <= 0.1
+
+    def test_same_trip_same_grid(self) -> None:
+        a = build_corridor_grid([straight_line()])
+        b = build_corridor_grid([straight_line()])
+        assert a == b
 
     def test_buffer_scales_with_length(self) -> None:
         assert corridor_buffer_km(10) == 20

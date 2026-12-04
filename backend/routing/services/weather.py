@@ -9,7 +9,9 @@ inches explicitly (see ``domain.units``), temperature in °F.
 
 from __future__ import annotations
 
+import logging
 import math
+import time
 from collections.abc import Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
@@ -23,9 +25,12 @@ from ..domain.geo import LonLat
 from ..domain.units import cm_to_inches, mm_to_inches
 from .http import ExternalServiceError, get_json
 
+logger = logging.getLogger(__name__)
+
 BATCH_SIZE = 100
 MAX_PARALLEL_BATCHES = 4
-FORECAST_CACHE_TTL_S = 60 * 60
+FORECAST_FRESH_S = 60 * 60  # refetch after an hour (models update hourly at best)
+FORECAST_STALE_S = 6 * 60 * 60  # keep older copies as a fallback when Open-Meteo fails
 HOURLY_VARIABLES = "wind_speed_10m,wind_gusts_10m,rain,showers,snowfall,temperature_2m"
 # Weather is fetched at the nearest node of a 0.1° lon/lat lattice (a checkpoint is
 # at most ~5.5 km from its node), comparable to the resolution of the global models
@@ -111,28 +116,69 @@ def _chunks(items: Sequence[LonLat], size: int) -> Iterable[Sequence[LonLat]]:
         yield items[i : i + size]
 
 
-def fetch_forecasts(
-    points: Iterable[LonLat], start: date, end: date
-) -> dict[LonLat, HourlyForecast]:
-    """Hourly forecasts for every (already snapped) point between two UTC dates inclusive."""
+class ForecastSet(dict[LonLat, HourlyForecast]):
+    """Forecasts by point, plus how many came from the stale fallback."""
+
+    stale_points: int = 0
+
+
+def fetch_forecasts(points: Iterable[LonLat], start: date, end: date) -> ForecastSet:
+    """Hourly forecasts for every (already snapped) point between two UTC dates inclusive.
+
+    Cached entries younger than ``FORECAST_FRESH_S`` are used as is. Older ones are
+    refreshed, but kept for ``FORECAST_STALE_S``: if Open-Meteo then fails (quota,
+    outage) and every point still has a stale copy, those are served instead and
+    counted in ``stale_points`` so the caller can say so. Batches that succeed are
+    cached even when another batch fails, so a retry only asks for what is missing.
+    """
     unique = list(dict.fromkeys(points))
     keys = {p: _cache_key(p, start, end) for p in unique}
-    hits: dict[str, HourlyForecast] = cache.get_many(list(keys.values())) if unique else {}
-    result: dict[LonLat, HourlyForecast] = {p: hits[k] for p, k in keys.items() if k in hits}
+    hits: dict[str, tuple[float, HourlyForecast]] = (
+        cache.get_many(list(keys.values())) if unique else {}
+    )
+    now = time.time()
+    result = ForecastSet()
+    stale: dict[LonLat, HourlyForecast] = {}
+    for p, k in keys.items():
+        entry = hits.get(k)
+        if not (isinstance(entry, tuple) and len(entry) == 2):
+            continue
+        fetched_at, forecast = entry
+        if now - fetched_at < FORECAST_FRESH_S:
+            result[p] = forecast
+        else:
+            stale[p] = forecast
     missing = [p for p in unique if p not in result]
     if not missing:
         return result
 
     batches = list(_chunks(missing, BATCH_SIZE))
-    workers = min(MAX_PARALLEL_BATCHES, len(batches))
-    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-        fetched = list(pool.map(lambda b: _fetch_batch(b, start, end), batches))
-    to_cache: dict[str, HourlyForecast] = {}
-    for batch, forecasts in zip(batches, fetched, strict=True):
-        for point, forecast in zip(batch, forecasts, strict=True):
-            result[point] = forecast
-            to_cache[keys[point]] = forecast
-    cache.set_many(to_cache, FORECAST_CACHE_TTL_S)
+    workers = max(1, min(MAX_PARALLEL_BATCHES, len(batches)))
+    failure: ExternalServiceError | None = None
+    to_cache: dict[str, tuple[float, HourlyForecast]] = {}
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = [(batch, pool.submit(_fetch_batch, batch, start, end)) for batch in batches]
+        for batch, future in futures:
+            try:
+                forecasts = future.result()
+            except ExternalServiceError as exc:
+                failure = failure or exc
+                continue
+            for point, forecast in zip(batch, forecasts, strict=True):
+                result[point] = forecast
+                to_cache[keys[point]] = (now, forecast)
+    if to_cache:
+        cache.set_many(to_cache, FORECAST_STALE_S)
+    if failure is None:
+        return result
+
+    unresolved = [p for p in missing if p not in result]
+    if any(p not in stale for p in unresolved):
+        raise failure
+    logger.warning("Open-Meteo failed (%s); serving %d stale forecasts", failure, len(unresolved))
+    for p in unresolved:
+        result[p] = stale[p]
+    result.stale_points = len(unresolved)
     return result
 
 

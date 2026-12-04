@@ -16,6 +16,7 @@ from .planner import (
     RouteOption,
     TripPlan,
     corridor_lines,
+    stale_warning,
 )
 
 # Display geometry: ~11 m tolerance keeps road shape while cutting payload ~10x.
@@ -150,11 +151,45 @@ def recommendation_json(rec: Recommendation) -> dict[str, Any]:
     }
 
 
+RISK_CRITERIA = frozenset({"no_travel_miles", "severe_miles", "high_miles", "avg_risk"})
+
+
+def recommendation_summary(analysis: IntervalAnalysis) -> str:
+    """One sentence saying how risk and travel time decided the recommendation."""
+    rec = analysis.recommendation
+    scores = {r.route.id: r.score for r in analysis.routes}
+    winner = scores[rec.route_id]
+    if not winner.drivable:
+        return (
+            "Every route crosses No Travel conditions at this departure. "
+            f"Route {rec.route_id} has the fewest such miles; consider leaving later."
+        )
+    if len(scores) == 1:
+        return "Only one route exists between these points."
+    if not any(c.criterion in RISK_CRITERIA for c in rec.comparisons):
+        levels = {s.max_level for s in scores.values()}
+        if levels <= {RiskLevel.LOW, None}:
+            return "All routes are Low risk, so the fastest one is recommended."
+        return "All routes carry the same weather risk, so the fastest one is recommended."
+    fastest = min(scores.values(), key=lambda s: s.duration_s)
+    extra_s = winner.duration_s - fastest.duration_s
+    if fastest.route_id == rec.route_id or round(extra_s) <= 0:
+        return f"Route {rec.route_id} is both the lowest-risk and the fastest option."
+    return (
+        f"Route {rec.route_id} has the least weather risk. It takes "
+        f"{_fmt('duration_s', extra_s)} longer than the fastest route ({fastest.route_id}), "
+        "and the risk rules rank safety before time."
+    )
+
+
 def interval_json(analysis: IntervalAnalysis) -> dict[str, Any]:
     ranks = {rid: i + 1 for i, rid in enumerate(analysis.recommendation.ranking)}
     return {
         "interval_miles": analysis.interval_miles,
-        "recommendation": recommendation_json(analysis.recommendation),
+        "recommendation": {
+            **recommendation_json(analysis.recommendation),
+            "summary": recommendation_summary(analysis),
+        },
         "routes": {
             r.route.id: {
                 "summary": summary_json(r.score, ranks[r.route.id]),
@@ -183,8 +218,9 @@ def plan_json(plan: TripPlan) -> dict[str, Any]:
         "analyses": {str(a.interval_miles): interval_json(a) for a in plan.analyses},
         "corridor": [_line(line) for line in corridor_lines(plan.routes)],
         "thresholds": thresholds_as_dict(),
+        "scenario": plan.storm.as_dict() if plan.storm else None,
         "warnings": plan.warnings,
-        "stats": {"weather_points": plan.weather_points},
+        "stats": {"weather_points": plan.weather_points, "stale_points": plan.stale_points},
     }
 
 
@@ -192,6 +228,7 @@ def heatmap_json(heatmap: Heatmap) -> dict[str, Any]:
     """Columnar arrays ([hour][point]) keep 49 h × ~250 nodes compact."""
     return {
         "points": _line(heatmap.grid.points),
+        "grid": {"lon_step": heatmap.grid.lon_step_deg, "lat_step": heatmap.grid.lat_step_deg},
         "spacing_km": round(heatmap.grid.spacing_km, 2),
         "buffer_km": round(heatmap.grid.buffer_km, 1),
         "times": [iso(t) for t in heatmap.times],
@@ -200,4 +237,6 @@ def heatmap_json(heatmap: Heatmap) -> dict[str, Any]:
         "snow_in_hr": [[_r(c.snow_in_hr, 3) for c in row] for row in heatmap.cells],
         "risk": [[c.level for c in row] for row in heatmap.cells],
         "thresholds": thresholds_as_dict(),
+        "scenario": heatmap.storm.as_dict() if heatmap.storm else None,
+        "warnings": [stale_warning(heatmap.stale_points)] if heatmap.stale_points else [],
     }

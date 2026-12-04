@@ -9,6 +9,7 @@ dependencies = [
     "djangorestframework>=3.18.3",
     "gunicorn>=27.0.1",
     "httpx>=0.29.0",
+    "redis>=5.2",
     "whitenoise>=6.12.0",
 ]
 

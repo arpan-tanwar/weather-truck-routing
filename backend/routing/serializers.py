@@ -9,6 +9,7 @@ from rest_framework import serializers
 
 from .domain.geo import haversine_m
 from .domain.sampling import ALLOWED_INTERVALS_MILES
+from .domain.scenario import MAX_RADIUS_KM, MIN_RADIUS_KM, PRESETS, Storm
 
 MAX_LOAD_LB = 100_000
 DEPARTURE_PAST_GRACE = timedelta(minutes=15)
@@ -72,6 +73,10 @@ class PlanRequestSerializer(serializers.Serializer):
         allow_empty=False,
         max_length=3,
     )
+    # Optional what-if storm overlaid on the real forecast (demo of the risk engine).
+    scenario = serializers.ChoiceField(
+        choices=sorted(PRESETS), required=False, allow_null=True, default=None
+    )
 
     def validate_departure(self, value: datetime) -> datetime:
         return validate_departure(value)
@@ -104,12 +109,34 @@ class LineField(serializers.ListField):
         return [(lon, lat) for lon, lat in points]
 
 
+class StormSerializer(serializers.Serializer):
+    """The storm a plan placed (its ``scenario`` object), echoed back for the heatmap."""
+
+    kind = serializers.ChoiceField(choices=sorted(PRESETS))
+    lat = serializers.FloatField(min_value=-90, max_value=90)
+    lon = serializers.FloatField(min_value=-180, max_value=180)
+    peak_time = serializers.DateTimeField()
+    radius_km = serializers.FloatField(min_value=MIN_RADIUS_KM, max_value=MAX_RADIUS_KM)
+
+    def to_internal_value(self, data: Any) -> Storm:
+        attrs = super().to_internal_value(data)
+        peak = attrs["peak_time"]
+        return Storm(
+            kind=attrs["kind"],
+            lon=attrs["lon"],
+            lat=attrs["lat"],
+            peak_time=(peak if peak.tzinfo else peak.replace(tzinfo=UTC)).astimezone(UTC),
+            radius_km=attrs["radius_km"],
+        )
+
+
 class HeatmapRequestSerializer(serializers.Serializer):
     lines = serializers.ListField(
         child=LineField(min_length=2, max_length=MAX_LINE_POINTS), min_length=1, max_length=3
     )
     departure = serializers.DateTimeField()
     load_weight_lb = serializers.FloatField(min_value=0, max_value=MAX_LOAD_LB)
+    scenario = StormSerializer(required=False, allow_null=True, default=None)
 
     def validate_departure(self, value: datetime) -> datetime:
         return validate_departure(value)

@@ -61,6 +61,12 @@ def _rate_limit_reason(response: httpx.Response) -> str:
     return f"rate limited: {reason}" if isinstance(reason, str) and reason else "rate limited"
 
 
+def _quota_exhausted(reason: str) -> bool:
+    """Open-Meteo says which limit was hit; only the per-minute one is worth retrying."""
+    lowered = reason.lower()
+    return "hourly" in lowered or "daily" in lowered
+
+
 def get_json(
     service: str,
     url: str,
@@ -91,6 +97,9 @@ def get_json(
             if status not in RETRYABLE_STATUSES:
                 raise ExternalServiceError(service, f"unexpected HTTP {status}", status)
             last_error = _rate_limit_reason(response) if status == 429 else f"HTTP {status}"
+            if status == 429 and _quota_exhausted(last_error):
+                # An hourly/daily quota will not reset within our retry window.
+                break
         if attempt < attempts - 1:
             delay = _retry_delay(attempt, response)
             logger.warning("%s %s, retrying in %.2fs", service, last_error, delay)
