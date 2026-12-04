@@ -1,6 +1,6 @@
 import type { ExpressionSpecification, Map as MlMap } from 'maplibre-gl'
 import type { FeatureCollection, LineString, Point } from 'geojson'
-import type { Checkpoint, PlanResponse } from '../api/types'
+import type { Checkpoint, LonLat, PlanResponse } from '../api/types'
 import { LEVELS } from '../lib/risk'
 import { routeColor } from '../lib/routes'
 
@@ -21,6 +21,12 @@ export const LYR = {
 } as const
 
 const EMPTY: FeatureCollection = { type: 'FeatureCollection', features: [] }
+const HEAT_PLACEHOLDER: [LonLat, LonLat, LonLat, LonLat] = [
+  [-100, 40],
+  [-99.9, 40],
+  [-99.9, 39.9],
+  [-100, 39.9],
+]
 
 const LEVEL_COLOR_EXPR: ExpressionSpecification = [
   'match',
@@ -28,39 +34,6 @@ const LEVEL_COLOR_EXPR: ExpressionSpecification = [
   ...LEVELS.flatMap((l) => [l.slug, l.hex]),
   '#7d8f93',
 ] as unknown as ExpressionSpecification
-
-/**
- * Heatmap ramp aligned with the risk bands. Node weight is score/4, so 0–0.25 is
- * Low, 0.25–0.5 Moderate, 0.5–0.75 High, 0.75–1 Severe and 1 No Travel. With
- * HEAT_INTENSITY the interior density of the grid approximates the weight.
- */
-const HEAT_COLOR: ExpressionSpecification = [
-  'interpolate',
-  ['linear'],
-  ['heatmap-density'],
-  0,
-  'rgba(63,182,139,0)',
-  0.02,
-  'rgba(63,182,139,0.1)',
-  0.08,
-  'rgba(63,182,139,0.3)',
-  0.24,
-  'rgba(63,182,139,0.45)',
-  0.27,
-  'rgba(234,197,79,0.6)',
-  0.52,
-  'rgba(242,140,69,0.7)',
-  0.77,
-  'rgba(226,69,90,0.78)',
-  0.98,
-  'rgba(166,78,224,0.86)',
-]
-
-/**
- * MapLibre's kernel peaks at ~0.4·weight and neighbours overlap: with a radius of
- * 1.3 grid spacings the interior sum is ≈1.4·weight, so 0.7 brings it back to ≈1.
- */
-export const HEAT_INTENSITY = 0.7
 
 /** Re-tint the CARTO basemap toward the console's teal ink. */
 const BASEMAP_TINT: Record<Theme, Record<string, string>> = {
@@ -89,21 +62,25 @@ function firstLabelLayer(map: MlMap): string | undefined {
 
 /** Idempotently add all sources and layers (called on first load and after style swaps). */
 export function ensureOverlay(map: MlMap): void {
-  for (const id of Object.values(SRC)) {
+  for (const id of [SRC.routes, SRC.checkpoints]) {
     if (!map.getSource(id)) map.addSource(id, { type: 'geojson', data: EMPTY })
+  }
+  // The heatmap is a raster image painted in the browser (see lib/heatRaster.ts);
+  // the source starts empty and receives one image per forecast hour.
+  if (!map.getSource(SRC.heat)) {
+    map.addSource(SRC.heat, { type: 'image', coordinates: HEAT_PLACEHOLDER })
   }
   if (!map.getLayer(LYR.heat)) {
     map.addLayer(
       {
         id: LYR.heat,
-        type: 'heatmap',
+        type: 'raster',
         source: SRC.heat,
+        layout: { visibility: 'none' },
         paint: {
-          'heatmap-weight': ['get', 'w'],
-          'heatmap-intensity': HEAT_INTENSITY,
-          'heatmap-radius': 20,
-          'heatmap-color': HEAT_COLOR,
-          'heatmap-opacity': 1,
+          'raster-resampling': 'linear',
+          'raster-fade-duration': 0,
+          'raster-opacity': 1,
         },
       },
       firstRoadOrLabelLayer(map),
@@ -221,14 +198,4 @@ export function checkpointsCollection(
       properties: { index: cp.index, level: cp.risk?.level ?? 'unknown', kind: cp.kind },
     })),
   }
-}
-
-/**
- * Heatmap radius that stays a fixed ground distance (≈1.3 grid spacings) at every
- * zoom, so neighbouring nodes blend into a continuous field instead of dots.
- */
-export function heatRadiusExpression(spacingKm: number, midLat: number): ExpressionSpecification {
-  const metersPerPixelZ0 = (40_075_016.686 * Math.cos((midLat * Math.PI) / 180)) / 512
-  const k0 = (spacingKm * 1000 * 1.3) / metersPerPixelZ0
-  return ['interpolate', ['exponential', 2], ['zoom'], 0, k0, 12, k0 * 4096]
 }

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { DEPARTURE, THRESHOLDS, makeCheckpoints, makeHeatmap } from '../test/fixtures'
 import { formatDuration, formatMiles, formatRate, nextHour, toDateTimeLocal } from './format'
-import { buildHourCollections, corridorPeakByHour, nodeScore } from './heatmap'
+import { hourScores, nodeScore } from './heatmap'
 import { createHourStore } from './hourStore'
 import { continuousScore, LEVELS, levelFromScore, levelInfo } from './risk'
 import { positionAt, riskRibbon } from './timeline'
@@ -49,6 +49,13 @@ describe('continuousScore', () => {
     expect(continuousScore(12.5, THRESHOLDS.wind)).toBeCloseTo(0.5)
     expect(continuousScore(30, THRESHOLDS.wind)).toBeCloseTo(1.5)
     expect(continuousScore(-1, THRESHOLDS.wind)).toBe(0)
+  })
+
+  it('keeps grading inside No Travel (band 4–5, as wide as Severe) up to 5', () => {
+    expect(continuousScore(60, THRESHOLDS.wind)).toBeCloseTo(4.5)
+    expect(continuousScore(200, THRESHOLDS.wind)).toBeCloseTo(4.999)
+    expect(continuousScore(2.0, THRESHOLDS.rain)).toBeCloseTo(4.999)
+    expect(continuousScore(3.5, THRESHOLDS.snow)).toBeCloseTo(4.5)
   })
 })
 
@@ -124,19 +131,15 @@ describe('heatmap', () => {
     expect(nodeScore(hm, 'snow', 0, 1)).toBe(0)
   })
 
-  it('prebuilds one collection per hour and drops calm nodes', () => {
-    const fcs = buildHourCollections(hm, 'wind')
-    expect(fcs).toHaveLength(49)
-    expect(fcs[0]?.features).toHaveLength(1)
-    const w = fcs[0]?.features[0]?.properties.w ?? 0
-    expect(w).toBeGreaterThan(0.5)
-    expect(w).toBeLessThan(0.75)
-  })
-
-  it('computes corridor peaks per hour', () => {
-    const peaks = corridorPeakByHour(hm)
-    expect(peaks[0]).toBe(3)
-    expect(peaks[30]).toBe(2)
+  it('precomputes node scores for every hour, NaN where there is no data', () => {
+    const scores = hourScores(hm, 'wind')
+    expect(scores).toHaveLength(49)
+    expect(scores[0]?.[0]).toBe(0)
+    expect(scores[0]?.[1]).toBeCloseTo(2.5) // 40 mph: halfway through High (35–45)
+    expect(scores[0]?.[2]).toBeNaN()
+    const risk = hourScores(hm, 'risk')
+    expect(Math.floor(risk[0]?.[1] ?? 0)).toBe(3) // backend level (load rule) is the floor
+    expect(Math.floor(risk[30]?.[1] ?? 0)).toBe(2)
   })
 })
 

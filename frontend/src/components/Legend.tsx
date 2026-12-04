@@ -1,5 +1,6 @@
-import { memo } from 'react'
+import { memo, useMemo } from 'react'
 import type { Thresholds } from '../api/types'
+import { legendGradient } from '../lib/heatRaster'
 import { LEVELS, METRICS, type HeatMetric } from '../lib/risk'
 
 interface Props {
@@ -8,33 +9,52 @@ interface Props {
   heatVisible: boolean
 }
 
+/** Tick labels at the band boundaries (0, Moderate, High, Severe, No Travel). */
+function ticks(metric: HeatMetric, thresholds: Thresholds | null): string[] | null {
+  if (metric === 'risk' || !thresholds) return null
+  const fmt = (v: number) => (metric === 'wind' ? v.toFixed(0) : v.toFixed(2).replace(/0$/, ''))
+  return ['0', ...thresholds[metric].map((t) => `${t.inclusive ? '' : '>'}${fmt(t.value)}`)]
+}
+
 function LegendImpl({ metric, thresholds, heatVisible }: Props) {
   const meta = METRICS.find((m) => m.id === metric)
-  const limits = metric !== 'risk' && thresholds ? thresholds[metric] : null
+  const gradient = useMemo(() => legendGradient(), [])
+  const labels = ticks(metric, thresholds)
+  const title = metric === 'risk' ? 'Risk with your load' : `${meta?.label} (${meta?.unit})`
   return (
-    <aside className="legend" aria-label="Risk legend">
-      <ul className="legend-levels">
-        {LEVELS.map((l, i) => (
+    <aside className="legend" aria-label="Map legend">
+      <ul className="legend-levels" aria-label="Checkpoint risk levels">
+        {LEVELS.map((l) => (
           <li key={l.slug} data-level={l.slug}>
             <span className="legend-swatch" aria-hidden="true">
               {l.glyph}
             </span>
             <span className="legend-label">{l.label}</span>
-            {limits && i > 0 && limits[i - 1] && (
-              <span className="legend-limit">
-                {limits[i - 1]?.inclusive ? '≥' : '>'}
-                {limits[i - 1]?.value}
-              </span>
-            )}
           </li>
         ))}
       </ul>
       {heatVisible && (
-        <p className="legend-note">
-          {metric === 'risk'
-            ? 'Heatmap: overall risk with your load applied'
-            : `Heatmap: ${meta?.label.toLowerCase()} in ${meta?.unit}`}
-        </p>
+        <figure className="heat-scale" data-testid="heat-scale">
+          <figcaption className="legend-note">Heatmap: {title.toLowerCase()}</figcaption>
+          <div className="heat-bar" style={{ background: gradient }} aria-hidden="true" />
+          {labels ? (
+            <ol className="heat-ticks" aria-label={`Band limits in ${meta?.unit}`}>
+              {labels.map((label, i) => (
+                <li key={i} style={{ left: `${i * 20}%` }}>
+                  {label}
+                </li>
+              ))}
+            </ol>
+          ) : (
+            <ol className="heat-ticks heat-ticks-bands" aria-hidden="true">
+              {LEVELS.map((l, i) => (
+                <li key={l.slug} style={{ left: `${i * 20 + 10}%` }}>
+                  {l.label}
+                </li>
+              ))}
+            </ol>
+          )}
+        </figure>
       )}
     </aside>
   )

@@ -1,10 +1,11 @@
 import * as maplibregl from 'maplibre-gl'
-import type { GeoJSONSource, Map as MlMap, MapLayerMouseEvent } from 'maplibre-gl'
+import type { GeoJSONSource, ImageSource, Map as MlMap, MapLayerMouseEvent } from 'maplibre-gl'
 import 'maplibre-gl/dist/maplibre-gl.css'
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import type { Checkpoint, HeatmapResponse, PlanResponse } from '../api/types'
-import { buildHourCollections, type HourCollection } from '../lib/heatmap'
+import { hourScores } from '../lib/heatmap'
+import { buildRaster, colorLut, renderRaster, sampleScore, type Raster } from '../lib/heatRaster'
 import { hourStore } from '../lib/hourStore'
 import { levelInfo, type HeatMetric } from '../lib/risk'
 import { routeColor } from '../lib/routes'
@@ -12,7 +13,6 @@ import { positionAt } from '../lib/timeline'
 import {
   checkpointsCollection,
   ensureOverlay,
-  heatRadiusExpression,
   LYR,
   routesCollection,
   SRC,
@@ -44,7 +44,13 @@ interface MapDebug {
   map: MlMap
   heatUpdates: number
   lastHeatHour: number
-  lastHeatFeatures: number
+  /** Corridor pixels painted in the last frame. */
+  lastHeatPixels: number
+  /** Raster build time (ms) and size, for the performance log. */
+  heatBuildMs?: number
+  heatSize?: [number, number]
+  /** Interpolated 0–5 score at a point for the shown hour (what the colour encodes). */
+  heatSample?: (lon: number, lat: number) => number
 }
 
 declare global {
@@ -118,7 +124,7 @@ function MapViewImpl({
     })
     mapRef.current = map
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right')
-    window.__wtr = { map, heatUpdates: 0, lastHeatHour: -1, lastHeatFeatures: 0 }
+    window.__wtr = { map, heatUpdates: 0, lastHeatHour: -1, lastHeatPixels: 0 }
 
     map.on('style.load', () => {
       tintBasemap(map, themeRef.current)
@@ -214,58 +220,59 @@ function MapViewImpl({
     })
   }, [plan])
 
-  // ---- heatmap: prebuild per-hour collections, swap on scrub ------------------
-  const collections = useMemo<HourCollection[] | null>(
-    () => (heatmap ? buildHourCollections(heatmap, metric) : null),
-    [heatmap, metric],
+  // ---- heatmap: interpolate once per trip, repaint one image per hour ----------
+  const corridor = plan?.corridor
+  const raster = useMemo<Raster | null>(
+    () =>
+      heatmap && corridor && heatmap.points.length > 0 ? buildRaster(heatmap, corridor) : null,
+    [heatmap, corridor],
   )
+  const scores = useMemo(() => (heatmap ? hourScores(heatmap, metric) : null), [heatmap, metric])
+  const lut = useMemo(() => colorLut(), [])
 
   useEffect(() => {
     const map = mapRef.current
     if (!map || styleVersion === 0 || !map.getLayer(LYR.heat)) return
-    map.setLayoutProperty(LYR.heat, 'visibility', heatVisible && collections ? 'visible' : 'none')
-  }, [heatVisible, collections, styleVersion])
+    map.setLayoutProperty(LYR.heat, 'visibility', heatVisible && raster ? 'visible' : 'none')
+  }, [heatVisible, raster, styleVersion])
 
   useEffect(() => {
     const map = mapRef.current
-    if (!map || styleVersion === 0 || !heatmap) return
-    const lats = heatmap.points.map((p) => p[1])
-    const midLat = (Math.min(...lats) + Math.max(...lats)) / 2
-    map.setPaintProperty(
-      LYR.heat,
-      'heatmap-radius',
-      heatRadiusExpression(heatmap.spacing_km, midLat),
-    )
-  }, [heatmap, styleVersion])
-
-  useEffect(() => {
-    const map = mapRef.current
-    if (!map || styleVersion === 0) return
-    const src = geojsonSource(map, SRC.heat)
+    if (!map || styleVersion === 0 || !raster || !scores) return
+    const src = map.getSource(SRC.heat) as ImageSource | undefined
     if (!src) return
-    if (!collections) {
-      src.setData({ type: 'FeatureCollection', features: [] })
-      return
+    // One pixel buffer per trip; corridor pixels are overwritten each hour and
+    // everything outside the corridor stays transparent.
+    const pixels = new Uint8ClampedArray(raster.width * raster.height * 4)
+    const image = new ImageData(pixels, raster.width, raster.height)
+    const dbg = window.__wtr
+    if (dbg) {
+      dbg.heatBuildMs = raster.buildMs
+      dbg.heatSize = [raster.width, raster.height]
     }
     let frame: number | null = null
     let shown = -1
+    let placed = false
     const apply = () => {
       frame = null
       const hour = hourStore.get()
       if (hour === shown) return
       shown = hour
-      const fc = collections[hour] ?? collections[0]
-      if (!fc) return
-      src.setData(fc)
+      const hourScores = scores[hour] ?? scores[0]
+      if (!hourScores) return
+      const painted = renderRaster(raster, hourScores, lut, pixels)
+      src.updateImage(placed ? { image } : { image, coordinates: raster.coordinates })
+      placed = true
       const dbg = window.__wtr
       if (dbg) {
         dbg.heatUpdates += 1
         dbg.lastHeatHour = hour
-        dbg.lastHeatFeatures = fc.features.length
+        dbg.lastHeatPixels = painted
+        dbg.heatSample = (lon, lat) => sampleScore(raster, hourScores, lon, lat)
       }
     }
     apply()
-    // Coalesce bursts of slider events into at most one update per animation frame.
+    // Coalesce bursts of slider events into at most one repaint per animation frame.
     const unsubscribe = hourStore.subscribe(() => {
       if (frame === null) frame = requestAnimationFrame(apply)
     })
@@ -273,7 +280,7 @@ function MapViewImpl({
       unsubscribe()
       if (frame !== null) cancelAnimationFrame(frame)
     }
-  }, [collections, styleVersion])
+  }, [raster, scores, lut, styleVersion])
 
   // ---- truck marker follows the forecast hour ---------------------------------
   const departure = plan?.request.departure
