@@ -202,10 +202,13 @@ function MapViewImpl({
     const bounds = new maplibregl.LngLatBounds()
     for (const r of plan.routes) for (const c of r.geometry) bounds.extend(c)
     const wide = window.matchMedia('(min-width: 900px)').matches
+    // The timeline card floats over the bottom of the map; keep the routes clear of it.
+    const timeline = map.getContainer().closest('.map-area')?.querySelector('.timeline')
+    const covered = timeline ? timeline.getBoundingClientRect().height + 40 : 0
     map.fitBounds(bounds, {
       padding: wide
-        ? { top: 110, bottom: 200, left: 480, right: 70 }
-        : { top: 40, bottom: 150, left: 30, right: 30 },
+        ? { top: 110, bottom: Math.max(200, covered), left: 480, right: 70 }
+        : { top: 48, bottom: Math.max(215, covered), left: 30, right: 30 },
       duration: 900,
       maxZoom: 10,
     })

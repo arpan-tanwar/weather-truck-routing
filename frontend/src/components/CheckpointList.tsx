@@ -7,6 +7,16 @@ interface Props {
   onFocus: (cp: Checkpoint) => void
 }
 
+/** Wind always; rain and snow only when falling, so rows stay short and unambiguous. */
+function weatherSummary(cp: Checkpoint): string {
+  const w = cp.weather
+  if (!w) return 'No forecast'
+  const parts = [`Wind ${Math.round(w.wind_mph ?? 0)} mph`]
+  if ((w.rain_in_hr ?? 0) > 0) parts.push(`rain ${formatRate(w.rain_in_hr, 'in/hr', 2)}`)
+  if ((w.snow_in_hr ?? 0) > 0) parts.push(`snow ${formatRate(w.snow_in_hr, 'in/hr', 2)}`)
+  return parts.join(', ')
+}
+
 /** Keyboard-reachable equivalent of the map's checkpoint markers. */
 export function CheckpointList({ checkpoints, onFocus }: Props) {
   return (
@@ -17,11 +27,7 @@ export function CheckpointList({ checkpoints, onFocus }: Props) {
             <span className="cp-mile">{cp.mile.toFixed(0)} mi</span>
             <span className="cp-eta">{formatDayClock(cp.eta)}</span>
             <LevelChip level={cp.risk?.level ?? null} compact />
-            <span className="cp-weather">
-              {cp.weather
-                ? `${Math.round(cp.weather.wind_mph ?? 0)} mph · ${formatRate(cp.weather.rain_in_hr, 'in', 2)} · ${formatRate(cp.weather.snow_in_hr, 'in', 2)}`
-                : 'No forecast'}
-            </span>
+            <span className="cp-weather">{weatherSummary(cp)}</span>
           </button>
         </li>
       ))}

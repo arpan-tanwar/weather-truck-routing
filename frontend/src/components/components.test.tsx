@@ -4,7 +4,8 @@ import { useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import type { Place } from '../api/types'
 import { hourStore } from '../lib/hourStore'
-import { makePlan } from '../test/fixtures'
+import { makeCheckpoints, makePlan } from '../test/fixtures'
+import { CheckpointList } from './CheckpointList'
 import { ForecastTimeline } from './ForecastTimeline'
 import { LoadingState } from './LoadingState'
 import { PlaceInput, type PlaceValue } from './PlaceInput'
@@ -225,6 +226,25 @@ describe('Results', () => {
     )
     expect(screen.getByTestId('recommendation-title')).toHaveTextContent('No route is safe')
     expect(screen.getByText('Not drivable')).toBeInTheDocument()
+  })
+})
+
+describe('CheckpointList', () => {
+  it('labels weather and only lists precipitation that is falling', () => {
+    const cps = makeCheckpoints(['low', 'high', 'low'])
+    const rainy = cps[1]
+    if (!rainy?.weather || !cps[2]) throw new Error('fixture')
+    rainy.weather = { ...rainy.weather, wind_mph: 38.4, rain_in_hr: 0.31 }
+    cps[2].weather = null
+    const onFocus = vi.fn()
+    render(<CheckpointList checkpoints={cps} onFocus={onFocus} />)
+    const rows = screen.getAllByRole('button')
+    expect(rows[0]).toHaveTextContent('Wind 10 mph')
+    expect(rows[0]).not.toHaveTextContent(/rain|snow/)
+    expect(rows[1]).toHaveTextContent('Wind 38 mph, rain 0.31 in/hr')
+    expect(rows[2]).toHaveTextContent('No forecast')
+    fireEvent.click(rows[1] as HTMLElement)
+    expect(onFocus).toHaveBeenCalledWith(rainy)
   })
 })
 

@@ -317,24 +317,29 @@ test.describe('states and layout', () => {
   test('mobile layout stacks map and planner without horizontal scroll', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto('/')
+    await page.waitForFunction(() => {
+      const map = window.__wtr?.map as { loaded?: () => boolean } | undefined
+      return map?.loaded?.() ?? false
+    })
+    await page.waitForTimeout(800)
     await page.screenshot({ path: `${SHOTS}/mobile-empty.png` })
     await page.getByRole('button', { name: 'Try Dallas to Denver' }).click()
     await page.getByRole('button', { name: 'Plan routes' }).click()
     await expect(page.getByTestId('recommendation-title')).toBeVisible({ timeout: 90_000 })
     await waitForHeatmap(page)
+    // Measure at the top of the page: the map is sticky, so its position follows the scroll.
+    await page.evaluate(() => window.scrollTo(0, 0))
     const layout = await page.evaluate(() => {
-      // Document-relative positions (the map is sticky and the sheet scrolls over it).
-      const map = document.querySelector<HTMLElement>('.map-area')
-      const panel = document.querySelector<HTMLElement>('.panel')
+      const map = document.querySelector('.map-area')?.getBoundingClientRect()
+      const panel = document.querySelector('.panel')?.getBoundingClientRect()
       return {
         scrollWidth: document.documentElement.scrollWidth,
         width: window.innerWidth,
-        mapBottom: (map?.offsetTop ?? 0) + (map?.offsetHeight ?? 0),
-        mapHeight: map?.offsetHeight ?? 0,
-        panelTop: panel?.offsetTop ?? 0,
+        mapBottom: map?.bottom ?? 0,
+        mapHeight: map?.height ?? 0,
+        panelTop: panel?.top ?? 0,
       }
     })
-    await page.evaluate(() => window.scrollTo(0, 0))
     expect(layout.scrollWidth).toBeLessThanOrEqual(layout.width)
     expect(layout.mapHeight).toBeGreaterThan(300)
     expect(layout.panelTop).toBeGreaterThan(layout.mapBottom - 40)
