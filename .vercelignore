@@ -1,0 +1,13 @@
+# Keep CLI uploads small; Vercel builds the frontend itself.
+**/node_modules
+**/.venv
+**/__pycache__
+**/.pytest_cache
+**/.ruff_cache
+backend/.cache
+backend/tests
+frontend/dist
+frontend/test-results
+frontend/playwright-report
+docs/screenshots
+.env
