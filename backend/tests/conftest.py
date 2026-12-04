@@ -57,6 +57,7 @@ def osrm_route_json(
     mph: float = 60.0,
     summary: str = "I 40",
     legs: int = 1,
+    ferry: bool = False,
 ) -> dict[str, Any]:
     durations = constant_speed_durations(coords, mph)
     cum = cumulative_distances_m(coords)
@@ -73,6 +74,7 @@ def osrm_route_json(
                 "distance": sum(distances[lo:hi]),
                 "duration": sum(durations[lo:hi]),
                 "annotation": {"duration": durations[lo:hi], "distance": distances[lo:hi]},
+                "steps": [{"mode": "ferry" if ferry and i == 0 else "driving"}],
             }
         )
     return {
@@ -83,8 +85,15 @@ def osrm_route_json(
     }
 
 
-def osrm_response(*routes: dict[str, Any]) -> dict[str, Any]:
-    return {"code": "Ok", "routes": list(routes), "waypoints": []}
+def osrm_response(*routes: dict[str, Any], snap_m: tuple[float, ...] = ()) -> dict[str, Any]:
+    """OSRM's JSON. ``snap_m`` gives each waypoint's snap distance (default: on the road)."""
+    first = routes[0]["geometry"]["coordinates"] if routes else [[0, 0]]
+    snaps = snap_m or (0.0, 0.0)
+    waypoints = [
+        {"name": "", "distance": d, "location": first[0] if i == 0 else first[-1]}
+        for i, d in enumerate(snaps)
+    ]
+    return {"code": "Ok", "routes": list(routes), "waypoints": waypoints}
 
 
 def hourly_payload(

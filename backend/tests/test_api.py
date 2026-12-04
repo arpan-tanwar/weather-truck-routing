@@ -11,7 +11,16 @@ import pytest
 import respx
 from django.test import Client
 
-from .conftest import OPEN_METEO, OSRM, PHOTON, weather_side_effect
+from routing.views import SAME_PLACE
+
+from .conftest import (
+    OPEN_METEO,
+    OSRM,
+    PHOTON,
+    osrm_response,
+    osrm_route_json,
+    weather_side_effect,
+)
 from .test_planner import DEST, ORIGIN, osrm_handler, storm_on_direct_route, through
 
 PLAN = "/api/routes/plan"
@@ -99,10 +108,39 @@ class TestPlanValidation:
         res = post(
             api,
             PLAN,
-            body(departure, destination={"lat": ORIGIN[1], "lon": ORIGIN[0] + 0.001}),
+            body(departure, destination={"lat": ORIGIN[1], "lon": ORIGIN[0] + 0.01}),  # ~0.6 mi
         )
         assert res.status_code == 400
-        assert "different" in str(res.json())
+        assert res.json() == {"destination": [SAME_PLACE]}
+
+    def test_same_place_typed_twice_is_rejected_after_geocoding(
+        self, api: Client, departure: datetime
+    ) -> None:
+        """'Dallas, TX' in both fields used to bypass the check and plan a 0 mi trip."""
+        with respx.mock(assert_all_called=False) as router:
+            router.get(f"{PHOTON}/api/").mock(
+                return_value=httpx.Response(
+                    200,
+                    json={
+                        "features": [
+                            {
+                                "geometry": {"coordinates": [-96.797, 32.7767]},
+                                "properties": {"name": "Dallas", "state": "Texas"},
+                            }
+                        ]
+                    },
+                )
+            )
+            osrm_route = router.get(url__startswith=OSRM)
+            res = post(api, PLAN, body(departure, origin="Dallas, TX", destination="Dallas, TX"))
+        assert res.status_code == 400
+        assert res.json() == {"destination": [SAME_PLACE]}
+        assert not osrm_route.called
+
+    def test_locations_outside_north_america(self, api: Client, departure: datetime) -> None:
+        res = post(api, PLAN, body(departure, destination={"lat": 51.5072, "lon": -0.1276}))
+        assert res.status_code == 400
+        assert "North America" in str(res.json()["destination"])
 
 
 class TestPlan:
@@ -191,6 +229,22 @@ class TestPlan:
             res = post(api, PLAN, body(departure))
         assert res.status_code == 422
         assert res.json()["error"] == "no_route"
+
+    def test_impossible_trip_is_no_route_not_a_plan(self, api: Client, departure: datetime) -> None:
+        """OSRM snaps an unreachable endpoint onto a far-away road and answers 'Ok'."""
+        with respx.mock:
+            respx.get(url__startswith=OSRM).mock(
+                return_value=httpx.Response(
+                    200,
+                    json=osrm_response(
+                        osrm_route_json(through(ORIGIN, DEST)), snap_m=(3_900_000.0, 2.0)
+                    ),
+                )
+            )
+            res = post(api, PLAN, body(departure))
+        assert res.status_code == 422
+        assert res.json()["error"] == "no_route"
+        assert res.json()["detail"].startswith("No drivable road route found")
 
     def test_upstream_down(self, api: Client, departure: datetime) -> None:
         with respx.mock:

@@ -157,6 +157,41 @@ class TestRouteOptions:
         assert [o.id for o in options] == ["A"]
 
 
+class TestFerries:
+    @respx.mock
+    def test_ferry_routes_are_dropped(self) -> None:
+        """OSRM's fastest route boards a ferry; the road alternative becomes Route A."""
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            wps = parse_waypoints(request)
+            if len(wps) == 3:
+                return httpx.Response(200, json=osrm_response(osrm_route_json(through(*wps))))
+            return httpx.Response(
+                200,
+                json=osrm_response(
+                    osrm_route_json(through(ORIGIN, DEST), ferry=True),
+                    osrm_route_json(through(ORIGIN, (-97.5, 36.0), DEST), summary="US 54"),
+                ),
+            )
+
+        respx.get(url__startswith=OSRM).mock(side_effect=handler)
+        options = planner.build_route_options(ORIGIN, DEST)
+        assert not any(o.candidate.uses_ferry for o in options)
+        # OSRM's ferry route (its "primary") is gone; its road alternative is kept.
+        assert "primary" not in {o.candidate.source for o in options}
+        assert "US 54" in {o.candidate.summary for o in options}
+
+    @respx.mock
+    def test_ferry_only_trip_is_no_route(self) -> None:
+        respx.get(url__startswith=OSRM).mock(
+            return_value=httpx.Response(
+                200, json=osrm_response(osrm_route_json(through(ORIGIN, DEST), ferry=True))
+            )
+        )
+        with pytest.raises(planner.osrm.NoRouteError, match="ferry"):
+            planner.build_route_options(ORIGIN, DEST)
+
+
 class TestPlanTrip:
     @respx.mock
     def test_recommends_safest_route_with_explanations(

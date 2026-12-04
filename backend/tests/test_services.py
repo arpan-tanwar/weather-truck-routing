@@ -188,6 +188,50 @@ class TestOsrm:
         with pytest.raises(ExternalServiceError):
             osrm.fetch_routes([(0, 0), (1, 1)], alternatives=True)
 
+    @respx.mock
+    def test_endpoint_snapped_far_away_is_no_route(self) -> None:
+        """New York → London: OSRM 'succeeds' by moving the origin to Lisbon (5,535 km)."""
+        respx.get(url__startswith=OSRM).mock(
+            return_value=httpx.Response(
+                200,
+                json=osrm_response(osrm_route_json(straight_line()), snap_m=(5_534_803.2, 0.7)),
+            )
+        )
+        with pytest.raises(osrm.NoRouteError) as info:
+            osrm.fetch_routes([(-74.0, 40.7), (-0.13, 51.5)], alternatives=True)
+        assert str(info.value).startswith("No drivable road route found between these places.")
+        assert "origin is 5,535 km" in str(info.value)
+
+    @respx.mock
+    @pytest.mark.parametrize(("snaps", "ok"), [((4_999.0, 10.0), True), ((10.0, 5_001.0), False)])
+    def test_snap_threshold(self, snaps: tuple[float, float], ok: bool) -> None:
+        respx.get(url__startswith=OSRM).mock(
+            return_value=httpx.Response(
+                200, json=osrm_response(osrm_route_json(straight_line()), snap_m=snaps)
+            )
+        )
+        if ok:
+            assert osrm.fetch_routes([(-100, 35), (-95, 35)], alternatives=True)
+        else:
+            with pytest.raises(osrm.NoRouteError, match="destination is 5 km"):
+                osrm.fetch_routes([(-100, 35), (-95, 35)], alternatives=True)
+
+    @respx.mock
+    def test_via_point_snap_distance_is_ignored(self) -> None:
+        """A via point is only a steering hint; it may sit far from any road."""
+        respx.get(url__startswith=OSRM).mock(
+            return_value=httpx.Response(
+                200,
+                json=osrm_response(osrm_route_json(straight_line()), snap_m=(1.0, 40_000.0, 1.0)),
+            )
+        )
+        assert osrm.fetch_routes([(-100, 35), (-97, 36), (-95, 35)], alternatives=False)
+
+    def test_ferry_steps_are_detected(self) -> None:
+        coords = straight_line(end_lon=-99)
+        assert osrm.parse_route(osrm_route_json(coords, ferry=True), "primary").uses_ferry
+        assert not osrm.parse_route(osrm_route_json(coords), "primary").uses_ferry
+
     def test_annotation_mismatch_falls_back_to_proportional_durations(self) -> None:
         coords = straight_line(end_lon=-99)
         raw = osrm_route_json(coords)
@@ -402,6 +446,36 @@ class TestGeocoding:
         results = geocoding.search("denver")
         assert results[0]["name"] == "Denver"
         assert results[0]["lat"] == 39.74
+
+    @respx.mock
+    def test_search_is_limited_to_north_america(self) -> None:
+        route = respx.get(f"{PHOTON}/api/").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "features": [
+                        {
+                            "geometry": {"coordinates": [-0.13, 51.51]},
+                            "properties": {"name": "London", "country": "United Kingdom"},
+                        },
+                        {
+                            "geometry": {"coordinates": [-81.25, 42.98]},
+                            "properties": {"name": "London", "state": "Ontario"},
+                        },
+                    ]
+                },
+            )
+        )
+        results = geocoding.search("London")
+        assert [r["label"] for r in results] == ["London, Ontario"]
+        assert route.calls[0].request.url.params["bbox"] == "-170.0,14.0,-50.0,72.0"
+
+    @respx.mock
+    def test_nominatim_fallback_is_limited_to_north_america(self) -> None:
+        respx.get(f"{PHOTON}/api/").mock(return_value=httpx.Response(503))
+        route = respx.get(f"{NOMINATIM}/search").mock(return_value=httpx.Response(200, json=[]))
+        assert geocoding.search("London") == []
+        assert route.calls[0].request.url.params["countrycodes"] == "us,ca,mx"
 
     @respx.mock
     def test_cached(self) -> None:

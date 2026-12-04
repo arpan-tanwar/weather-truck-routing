@@ -13,10 +13,32 @@ from .http import ExternalServiceError, cache_key, cached, get_json
 
 ROUTE_CACHE_TTL_S = 6 * 3600
 NO_ROUTE_CODES = frozenset({"NoRoute", "NoSegment", "NoMatch"})
+# OSRM never answers "no route" for points on unconnected road networks: it
+# snaps each coordinate to the nearest road it *can* connect, which for
+# New York → London is a road in Lisbon. The snap distance it reports per
+# waypoint is how we tell a real trip from that: an origin or destination
+# further than this from its snapped road position is rejected.
+MAX_ENDPOINT_SNAP_M = 5_000.0
+NO_ROAD_ROUTE = "No drivable road route found between these places."
 
 
 class NoRouteError(Exception):
     """OSRM could not connect the given points by road."""
+
+
+def _endpoint_snap_error(data: dict[str, Any]) -> str | None:
+    """Explain why the trip is impossible if OSRM moved an endpoint far away."""
+    waypoints = data.get("waypoints") or []
+    if len(waypoints) < 2:
+        return None
+    for role, wp in (("origin", waypoints[0]), ("destination", waypoints[-1])):
+        snapped_m = float(wp.get("distance") or 0.0)
+        if snapped_m > MAX_ENDPOINT_SNAP_M:
+            return (
+                f"{NO_ROAD_ROUTE} The {role} is {snapped_m / 1000:,.0f} km from the nearest "
+                "road that connects to the other end of the trip."
+            )
+    return None
 
 
 def _summary(route: dict[str, Any]) -> str:
@@ -27,6 +49,14 @@ def _summary(route: dict[str, Any]) -> str:
             if name and name not in names:
                 names.append(name)
     return ", ".join(names[:3])
+
+
+def _uses_ferry(route: dict[str, Any]) -> bool:
+    return any(
+        step.get("mode") == "ferry"
+        for leg in route.get("legs", [])
+        for step in leg.get("steps") or []
+    )
 
 
 def parse_route(route: dict[str, Any], source: RouteSource) -> RouteCandidate:
@@ -50,6 +80,7 @@ def parse_route(route: dict[str, Any], source: RouteSource) -> RouteCandidate:
         segment_distances_m=distances,
         summary=_summary(route),
         source=source,
+        uses_ferry=_uses_ferry(route),
     )
 
 
@@ -62,7 +93,10 @@ def fetch_routes(waypoints: Sequence[LonLat], *, alternatives: bool) -> list[Rou
         "alternatives": "3" if alternatives else "false",
         "overview": "full",
         "geometries": "geojson",
-        "steps": "true",  # needed for leg summaries ("I 35W, US 287")
+        # Steps carry the leg summaries ("I 35W, US 287") and each step's travel
+        # mode, which is how ferry crossings are detected: the public server
+        # rejects ``exclude=ferry`` ("Exclude flag combination is not supported").
+        "steps": "true",
         "annotations": "duration,distance",
         "continue_straight": "false",
     }
@@ -76,6 +110,8 @@ def fetch_routes(waypoints: Sequence[LonLat], *, alternatives: bool) -> list[Rou
         raise NoRouteError(data.get("message") or "No drivable route between these points")
     if code != "Ok" or not data.get("routes"):
         raise ExternalServiceError("OSRM", data.get("message") or f"unexpected response {code!r}")
+    if (problem := _endpoint_snap_error(data)) is not None:
+        raise NoRouteError(problem)
     via = len(waypoints) > 2
     out: list[RouteCandidate] = []
     for i, route in enumerate(data["routes"]):

@@ -14,12 +14,22 @@ from rest_framework.throttling import AnonRateThrottle
 from rest_framework.views import APIView
 
 from . import planner, presenters
+from .domain.geo import haversine_m
+from .domain.units import METERS_PER_MILE
 from .serializers import GeocodeQuerySerializer, HeatmapRequestSerializer, PlanRequestSerializer
 from .services import geocoding
 from .services.http import ExternalServiceError
 from .services.osrm import NoRouteError
 
 logger = logging.getLogger(__name__)
+
+# Trips shorter than this (straight line) are the same place for planning
+# purposes: one checkpoint, no meaningful route choice.
+MIN_TRIP_M = METERS_PER_MILE
+SAME_PLACE = (
+    "Origin and destination are the same place (less than 1 mile apart). "
+    "Choose a different destination."
+)
 
 
 class PlanThrottle(AnonRateThrottle):
@@ -61,12 +71,21 @@ class GeocodeView(APIView):
         return Response({"results": results})
 
 
+class PlaceError(Exception):
+    """A location problem reported against one form field."""
+
+    def __init__(self, field: str, message: str) -> None:
+        super().__init__(message)
+        self.field = field
+        self.message = message
+
+
 def _resolve_location(value: dict[str, Any], field: str) -> planner.Location:
     if "query" not in value:
         return planner.Location(lon=value["lon"], lat=value["lat"], label=value.get("label", ""))
     matches = geocoding.search(value["query"], limit=1)
     if not matches:
-        raise LookupError(field)
+        raise PlaceError(field, "No place found with that name in North America.")
     best = matches[0]
     return planner.Location(lon=best["lon"], lat=best["lat"], label=best["label"])
 
@@ -82,6 +101,8 @@ class PlanView(APIView):
         try:
             origin = _resolve_location(data["origin"], "origin")
             destination = _resolve_location(data["destination"], "destination")
+            if haversine_m(origin.lonlat, destination.lonlat) < MIN_TRIP_M:
+                raise PlaceError("destination", SAME_PLACE)
             plan = planner.plan_trip(
                 planner.TripRequest(
                     origin=origin,
@@ -92,10 +113,8 @@ class PlanView(APIView):
                     scenario=data.get("scenario"),
                 )
             )
-        except LookupError as exc:
-            return Response(
-                {str(exc): ["No place found with that name."]}, status=status.HTTP_400_BAD_REQUEST
-            )
+        except PlaceError as exc:
+            return Response({exc.field: [exc.message]}, status=status.HTTP_400_BAD_REQUEST)
         except NoRouteError as exc:
             return error("no_route", str(exc), status.HTTP_422_UNPROCESSABLE_ENTITY)
         except ExternalServiceError as exc:

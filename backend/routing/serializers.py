@@ -7,14 +7,13 @@ from typing import Any
 
 from rest_framework import serializers
 
-from .domain.geo import haversine_m
 from .domain.sampling import ALLOWED_INTERVALS_MILES
 from .domain.scenario import MAX_RADIUS_KM, MIN_RADIUS_KM, PRESETS, Storm
+from .services.geocoding import in_north_america
 
 MAX_LOAD_LB = 100_000
 DEPARTURE_PAST_GRACE = timedelta(minutes=15)
 MAX_DEPARTURE_AHEAD = timedelta(days=10)
-MIN_TRIP_M = 500.0
 MAX_LINE_POINTS = 3_000
 
 
@@ -22,6 +21,13 @@ class LocationSerializer(serializers.Serializer):
     label = serializers.CharField(max_length=300, required=False, allow_blank=True, default="")
     lat = serializers.FloatField(min_value=-90, max_value=90)
     lon = serializers.FloatField(min_value=-180, max_value=180)
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        if not in_north_america(attrs["lon"], attrs["lat"]):
+            raise serializers.ValidationError(
+                "Trips must start and end in North America (US, Canada or Mexico)."
+            )
+        return attrs
 
 
 class LocationField(serializers.Field):
@@ -85,15 +91,7 @@ class PlanRequestSerializer(serializers.Serializer):
         return sorted({int(v) for v in value})
 
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
-        o, d = attrs["origin"], attrs["destination"]
-        if (
-            "lat" in o
-            and "lat" in d
-            and haversine_m((o["lon"], o["lat"]), (d["lon"], d["lat"])) < (MIN_TRIP_M)
-        ):
-            raise serializers.ValidationError(
-                {"destination": "Destination must be different from the origin."}
-            )
+        # Origin ≠ destination is checked after free text is geocoded (views.PlanView).
         attrs.setdefault("intervals_miles", list(ALLOWED_INTERVALS_MILES))
         return attrs
 

@@ -103,18 +103,33 @@ class TripPlan:
 # --------------------------------------------------------------------------- routes
 
 
+FERRY_ONLY = (
+    f"{osrm.NO_ROAD_ROUTE} Every route the routing engine found needs a ferry crossing, "
+    "which this planner does not use for trucks."
+)
+
+
 def _fetch_via(via: LonLat, origin: LonLat, destination: LonLat) -> RouteCandidate | None:
     try:
         routes = osrm.fetch_routes([origin, via, destination], alternatives=False)
     except (osrm.NoRouteError, ExternalServiceError) as exc:
         logger.info("via route through %s skipped: %s", via, exc)
         return None
+    if routes[0].uses_ferry:
+        return None
     return remove_loops(routes[0])
 
 
 def build_route_options(origin: LonLat, destination: LonLat) -> list[RouteOption]:
-    """Up to three distinct routes: OSRM alternatives first, then via-point detours."""
-    candidates = osrm.fetch_routes([origin, destination], alternatives=True)
+    """Up to three distinct routes: OSRM alternatives first, then via-point detours.
+
+    Routes that board a ferry are dropped (trucks are planned on roads only).
+    """
+    candidates = [
+        c for c in osrm.fetch_routes([origin, destination], alternatives=True) if not c.uses_ferry
+    ]
+    if not candidates:
+        raise osrm.NoRouteError(FERRY_ONLY)
     chosen = select_distinct(candidates, WANTED_ROUTES)
     if len(chosen) < WANTED_ROUTES:
         vias = via_points(candidates[0])

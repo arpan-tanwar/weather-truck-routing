@@ -42,6 +42,7 @@ class RouteCandidate:
     summary: str = ""
     source: RouteSource = "primary"
     via: LonLat | None = None
+    uses_ferry: bool = False
     _index: SegmentIndex | None = field(default=None, repr=False, compare=False)
 
     @property
@@ -94,6 +95,7 @@ def remove_loops(candidate: RouteCandidate) -> RouteCandidate:
         summary=candidate.summary,
         source=candidate.source,
         via=candidate.via,
+        uses_ferry=candidate.uses_ferry,
     )
 
 

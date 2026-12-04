@@ -1,4 +1,8 @@
-"""Place search via Photon (OSM-based, keyless) with Nominatim as fallback."""
+"""Place search via Photon (OSM-based, keyless) with Nominatim as fallback.
+
+Searches are limited to North America: this is a US trucking tool, and a match
+on another continent ("London" → England) can only produce an impossible trip.
+"""
 
 from __future__ import annotations
 
@@ -9,6 +13,14 @@ from django.conf import settings
 from .http import ExternalServiceError, cache_key, cached, get_json
 
 GEOCODE_CACHE_TTL_S = 24 * 3600
+# (west, south, east, north): Alaska and Hawaii to Newfoundland, Mexico to the Arctic.
+NORTH_AMERICA_BBOX = (-170.0, 14.0, -50.0, 72.0)
+NORTH_AMERICA_COUNTRIES = "us,ca,mx"
+
+
+def in_north_america(lon: float, lat: float) -> bool:
+    west, south, east, north = NORTH_AMERICA_BBOX
+    return west <= lon <= east and south <= lat <= north
 
 
 class Place(TypedDict):
@@ -67,25 +79,36 @@ def _dedupe(places: list[Place], limit: int) -> list[Place]:
 
 def search(query: str, limit: int = 6) -> list[Place]:
     query = " ".join(query.split())
-    key = cache_key("geocode", [query.lower(), limit])
+    key = cache_key("geocode-na", [query.lower(), limit])
 
     def load() -> list[Place]:
         try:
             data = get_json(
                 "Photon",
                 f"{settings.PHOTON_BASE_URL.rstrip('/')}/api/",
-                {"q": query, "limit": limit + 4, "lang": "en"},
+                {
+                    "q": query,
+                    "limit": limit + 4,
+                    "lang": "en",
+                    "bbox": ",".join(str(v) for v in NORTH_AMERICA_BBOX),
+                },
                 retries=1,
             )
             places = [p for f in data.get("features", []) if (p := _photon_place(f))]
-            return _dedupe(places, limit)
         except ExternalServiceError:
             data = get_json(
                 "Nominatim",
                 f"{settings.NOMINATIM_BASE_URL.rstrip('/')}/search",
-                {"q": query, "format": "jsonv2", "limit": limit},
+                {
+                    "q": query,
+                    "format": "jsonv2",
+                    "limit": limit,
+                    "countrycodes": NORTH_AMERICA_COUNTRIES,
+                },
                 retries=1,
             )
-            return _dedupe([_nominatim_place(item) for item in data], limit)
+            places = [_nominatim_place(item) for item in data]
+        # Same rule for both providers (Nominatim filters by country, Photon by box).
+        return _dedupe([p for p in places if in_north_america(p["lon"], p["lat"])], limit)
 
     return cached(key, GEOCODE_CACHE_TTL_S, load)
