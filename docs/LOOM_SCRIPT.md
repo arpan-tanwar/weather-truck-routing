@@ -48,11 +48,16 @@ a route through a forecast storm) to show non-green risk.
 
 ## 5. Heatmap and timeline (4:30–5:45)
 
-- Drag the timeline from Depart to +48h. "The 49 hourly frames for the corridor are downloaded once;
-  scrubbing just swaps prebuilt frames on the GPU layer, so it never touches the network."
+- Drag the timeline from Depart to +48h. "The 49 hourly frames for the corridor are downloaded once.
+  The colour is the forecast value itself, interpolated smoothly between grid nodes and faded out at
+  the corridor edge; scrubbing re-colours one raster in about two frames and never touches the network."
 - Point at the truck marker moving along the selected route and the risk ribbon above the slider: the
   risk at the truck's position for each hour, ending at arrival.
-- Press play. Switch the heatmap between Risk, Wind, Rain and Snow and note the legend's thresholds.
+- Press play. Switch the heatmap between Risk, Wind, Rain and Snow and note the legend's ticks in mph
+  and in/hr at the risk thresholds.
+- If the real weather is calm: open "What-if: simulate a storm", pick Windstorm and plan again. Point at
+  the "Simulated weather" banner, the storm on the fastest route, and the recommendation moving to a
+  detour. "Same pipeline, only the input forecast is overlaid; it is never shown as real weather."
 - Optionally show the light basemap toggle and a phone-width window (map on top, planner as a sheet).
 
 ## 6. Under the hood (5:45–7:45)
@@ -69,8 +74,12 @@ Open the editor:
 - `domain/routes.py` + `planner.build_route_options`: OSRM often returns one route, so via points offset
   left and right of the midpoint fill the gap, spurs are removed and near-duplicates (≥ 90 % overlap)
   are rejected.
-- `domain/scoring.py`: the lexicographic key, with No Travel miles as the pre-criterion.
-- Frontend: `map/MapView.tsx` creates layers once and updates sources imperatively; `lib/hourStore.ts`
+- `domain/scoring.py`: the lexicographic key, with No Travel miles as the pre-criterion;
+  `presenters.recommendation_summary` turns it into one sentence.
+- `domain/scenario.py`: the what-if storm, a drifting Gaussian cell overlaid with `max(real, storm)`.
+- `services/weather.py`: lattice dedupe, shared cache keys, batches, stale fallback, no retry on quota 429s.
+- Frontend: `lib/heatRaster.ts` precomputes bicubic stencils once so each hour is one pass;
+  `map/MapView.tsx` creates layers once and updates sources imperatively; `lib/hourStore.ts`
   keeps the slider hour outside React so scrubbing doesn't re-render the app.
 
 ## 7. Quality and deployment (7:45–8:30)
@@ -78,7 +87,8 @@ Open the editor:
 - Terminal: `make test` (pytest + Vitest) and mention `make e2e`, which drives the real stack with
   Playwright: three routes, interval switching without a request, popups, zero network requests while
   scrubbing (with a timing measurement), mobile layout.
-- Deployment: one Docker image where Django serves the API and the built React app; `render.yaml` for
-  Render, notes for a split Vercel/Netlify frontend.
+- Deployment: one Vercel project (static Vite build + `api/index.py` Django function, `vercel.json`
+  rewrites, `make vercel-build` to check locally), or one Docker image where Django serves the API and
+  the built React app (`render.yaml` for Render).
 - Close with the trade-offs: car-profile routing (no truck restrictions or rest breaks), the free API
   quotas and how to swap in a commercial Open-Meteo key or self-hosted OSRM.

@@ -8,9 +8,9 @@ around the trip.
 
 ![Dallas to Denver, desktop](docs/screenshots/desktop-dallas-denver.png)
 
-| Checkpoint popup | Corridor heatmap (snow) | Mobile |
-| --- | --- | --- |
-| ![popup](docs/screenshots/desktop-checkpoint-popup.png) | ![heatmap](docs/screenshots/desktop-heatmap-snow.png) | ![mobile](docs/screenshots/mobile-results.png) |
+| What-if windstorm (simulated) | Heatmap close-up | Checkpoint popup | Mobile |
+| --- | --- | --- | --- |
+| ![windstorm](docs/screenshots/desktop-whatif-windstorm.png) | ![zoom](docs/screenshots/desktop-heatmap-zoom.png) | ![popup](docs/screenshots/desktop-checkpoint-popup.png) | ![mobile](docs/screenshots/mobile-results.png) |
 
 ---
 
@@ -26,6 +26,8 @@ around the trip.
   - [Risk rules and boundary decisions](#risk-rules-and-boundary-decisions)
   - [Recommendation](#recommendation)
   - [Corridor heatmap and timeline](#corridor-heatmap-and-timeline)
+  - [What-if: simulated storm](#what-if-simulated-storm)
+  - [Weather quota and failure handling](#weather-quota-and-failure-handling)
 - [API reference](#api-reference)
 - [Testing](#testing)
 - [Deployment](#deployment)
@@ -40,13 +42,14 @@ around the trip.
 | 3 route options from a routing API | OSRM alternatives, topped up with via-point detours and de-duplicated ([details](#three-distinct-routes)) |
 | Weather every 10 / 25 / 50 mi at the truck's ETA | All three intervals are computed in one request, so the 10/25/50 toggle is instant |
 | Risk from the thresholds and load rules | Pure Python risk engine, every boundary unit-tested |
-| Recommend the best route | Lexicographic ranking with a sentence per competitor explaining why it lost |
+| Recommend the best route | Lexicographic ranking, a one-sentence summary of why ("All routes are Low risk, so the fastest one is recommended.") and a sentence per competitor explaining why it lost |
 | Routes, checkpoints, risk levels, ETAs, summaries on a map | MapLibre GL map, selectable routes, risk-coloured checkpoints with popups, route cards with stacked risk bars |
-| Corridor heatmap with a 0–48 h slider | Grid along all three routes, 49 hourly frames shipped once, scrubbing never hits the network |
+| Corridor heatmap with a 0–48 h slider | Smooth value field clipped to the corridor, legend in real units, 49 hourly frames shipped once; scrubbing never hits the network |
 
 Extras that serve the core flow: a moving truck marker and a per-hour risk ribbon on the timeline that
 show where the selected route's truck is at each forecast hour, play/pause animation, heatmap metric
-switch (risk / wind / rain / snow), keyboard-accessible checkpoint list, light/dark basemaps, and a
+switch (risk / wind / rain / snow), an opt-in [what-if storm](#what-if-simulated-storm) for calm days
+(clearly marked as simulated), keyboard-accessible checkpoint list, light/dark basemaps, and a
 responsive layout down to phone width.
 
 ## Quick start
@@ -90,6 +93,7 @@ flowchart LR
     subgraph Domain["domain/ (pure Python, no Django)"]
       Risk[risk.py] --- Sampling[sampling.py] --- Forecast[forecast.py]
       Scoring[scoring.py] --- Routes[routes.py] --- Corridor[corridor.py]
+      Scenario[scenario.py]
     end
     subgraph Services["services/ (HTTP, retries, cache)"]
       OSRM[osrm.py] --- Meteo[weather.py] --- Geo[geocoding.py]
@@ -122,7 +126,7 @@ sequenceDiagram
   UI->>API: POST /api/heatmap (simplified route lines)
   API->>W: 49 hourly frames for the corridor grid
   API-->>UI: columnar arrays [hour][node]
-  Note over UI: scrubbing swaps prebuilt frames, no network
+  Note over UI: scrubbing re-colours one raster, no network
 ```
 
 The risk logic lives in `backend/routing/domain/` as plain Python with no Django or HTTP imports, so it
@@ -188,8 +192,8 @@ Which forecast hour applies (`domain/forecast.py`):
 
 To keep within the free API quota, weather is fetched at the nearest node of a 0.1° lattice (a checkpoint
 is at most ~5.5 km from its node, comparable to the global models' resolution). Neighbouring checkpoints
-across routes and intervals share one cached forecast. Responses are cached for an hour in a file cache
-that survives restarts.
+across routes and intervals, and the heatmap grid, share one cached forecast per node. See
+[Weather quota and failure handling](#weather-quota-and-failure-handling).
 
 ### Risk rules and boundary decisions
 
@@ -232,30 +236,104 @@ explain what set the level ("Severe because of the load rule. Wind 35–44 mph w
 4. Shortest **travel time**
 
 Miles are compared at 0.1 mi and average risk at 0.01 so float noise never decides a recommendation; a
-full tie keeps the faster route. The API returns, for every other route, the first criterion that
-separated it from the winner, which the UI shows as sentences ("Fewer High miles than Route A: 0.0 mi vs
-25.0 mi"). If every route has No Travel miles, the UI says no route is safe at that departure and
-suggests leaving later.
+full tie keeps the faster route. The API returns a one-sentence `summary` of the decision and, for every
+other route, the first criterion that separated it from the winner, which the UI shows as sentences:
+
+| Situation | Summary |
+| --- | --- |
+| Every route Low | "All routes are Low risk, so the fastest one is recommended." |
+| Same risk everywhere | "All routes carry the same weather risk, so the fastest one is recommended." |
+| Safer route is slower | "Route B has the least weather risk. It takes 1h 30m longer than the fastest route (A), and the risk rules rank safety before time." |
+| Safest is also fastest | "Route A is both the lowest-risk and the fastest option." |
+| Every route has No Travel miles | "Every route crosses No Travel conditions at this departure. Route A has the fewest such miles; consider leaving later." |
 
 ### Corridor heatmap and timeline
 
-- **Grid** (`domain/corridor.py`): a regular lon/lat grid over the routes' bounding box, keeping nodes
-  within a buffer (5 % of trip length, 20–50 km) of any route, with spacing chosen to stay at or under
-  300 nodes.
+- **Grid** (`domain/corridor.py`): a regular grid on the same 0.1° lattice as the checkpoints (so they
+  share forecasts), keeping nodes within a buffer (5 % of trip length, 20–50 km) of any route, with the
+  step chosen to stay at or under `HEATMAP_MAX_POINTS` (250) nodes. The response includes the step
+  (`grid.lon_step`, `grid.lat_step`) so the browser can treat it as a grid, not a point cloud.
 - **Time base**: hour 0 is the departure hour; the slider covers +0 to +48 h (49 frames). Each node
   stores wind, rain, snow and the composite level **with the user's load applied**.
-- **Smooth scrubbing**: the browser receives all 49 frames in one compact columnar response
-  (~150 KB), prebuilds one small GeoJSON collection per hour per metric, and on slider input swaps the
-  map source's data, coalesced to at most one update per animation frame. The hour lives in a tiny
-  external store, so scrubbing re-renders only the timeline readout; map layers are created once and
-  updated imperatively. The E2E suite checks that scrubbing makes **zero** API requests and measures the
-  time per hour step.
-- **Rendering**: a MapLibre heatmap layer whose radius tracks a fixed ground distance (1.3 grid spacings)
-  at every zoom, intensity calibrated so the blended density matches each node's score, and a colour
-  ramp aligned with the risk bands. Calm weather stays a faint green wash; risk escalates through
-  yellow, orange, red and purple.
+- **What the colour means** (`lib/heatRaster.ts`): the field encodes the forecast **value**, not point
+  density. Each metric maps onto a continuous 0–5 score whose integer bands are the risk levels (wind
+  25 mph is the start of Moderate, 55 mph the start of No Travel, and so on), so a hue always means the
+  same thing as a checkpoint dot of that colour. Within a band the opacity rises with the value; at a
+  threshold the two colours cross-fade over a short distance instead of switching on a hard line. Calm
+  air is a faint green wash. The legend draws the same gradient with ticks at the band limits in real
+  units (mph, in/hr) or, for the risk metric, the level names.
+- **Rendering**: one MapLibre `image` source + `raster` layer covering the corridor. When a heatmap
+  arrives, the browser builds a raster (up to 1024 px a side, rows evenly spaced in Web Mercator so it
+  lines up with the basemap) and precomputes, for every pixel inside the corridor, the 16 grid nodes and
+  weights of a clamped **Catmull-Rom** (bicubic) interpolation, falling back to bilinear at the grid
+  edge or where a node has no data. The clamp keeps values between their surrounding nodes, so a sharp
+  peak never overshoots into a band it does not reach. A per-pixel alpha fades the field out over the
+  last part of the buffer, so it hugs the routes instead of ending in grid-cell steps.
+- **Smooth scrubbing**: all 49 frames arrive in one columnar response. Moving the slider writes one
+  number into a tiny external store; at most once per animation frame the map runs a single
+  multiply-add pass over the precomputed stencils into one reused `ImageData` and calls
+  `updateImage`. No network requests, no layer or source re-creation, no React re-render of the map.
+  On the E2E run (Dallas → Denver, ~560×590 px raster) the build takes ~110 ms once and each hour step
+  ~33 ms median, two 60 fps frames; the suite asserts zero API requests while scrubbing.
 - **Timeline**: play/pause, metric switch, and a 49-cell risk ribbon showing the selected route's risk at
   the truck's position for each hour, while a truck marker moves along the route on the map.
+- **Degraded mode**: if the heatmap request fails, the plan stays on screen and the timeline says so
+  ("Corridor heatmap unavailable: … Routes, checkpoints and the recommendation above are complete.") with
+  a Retry button.
+
+### What-if: simulated storm
+
+On a calm day every route is Low risk, which makes it hard to see the risk rules work. The trip form has
+a collapsed **What-if: simulate a storm** section (Off by default) with three presets:
+
+| Preset | Raises | Core value | Exceeds |
+| --- | --- | --- | --- |
+| Windstorm | sustained wind (gusts × 1.3) | 62 mph | No Travel (≥ 55) |
+| Downpour | rain rate | 1.3 in/hr | No Travel (> 1.0) |
+| Blizzard | snowfall rate | 3.5 in/hr | No Travel (> 3.0) |
+
+`domain/scenario.py` places one storm cell on the fastest route's middle checkpoint at the hour its truck
+gets there (radius 12 % of the trip, 40–160 km), as a Gaussian bump in space and time (σ 5 h) drifting
+east-north-east at a typical 24 km/h. It is overlaid on the **real** forecast with
+`max(real, peak · intensity)`, so it never hides real weather, and then the unchanged pipeline runs:
+forecast-hour selection, classification, load rules, scoring, recommendation and the heatmap. The core
+crosses No Travel and the rings step down through Severe, High and Moderate, so the fastest route
+usually loses to a detour, which is the point of the demo.
+
+Simulated results are impossible to mistake for a forecast: a hazard-striped **Simulated weather**
+banner sits on the map and above the results, the first API warning says "Do not use this plan for
+dispatch", and the response echoes `scenario` with the storm's position and peak.
+
+### Weather quota and failure handling
+
+Open-Meteo's free tier allows roughly 600 calls/minute, 5,000/hour and 10,000/day, where a call covering
+many locations counts per location. A fresh Dallas → Denver plan needs ~150 checkpoint locations and up
+to 250 heatmap nodes. `services/weather.py` and `services/http.py` keep that cheap and survivable:
+
+- **Dedupe and share**: checkpoints and heatmap nodes snap to the same 0.1° lattice and every interval
+  (10/25/50 mi) shares the lookups, so the three intervals cost no more than the 10 mi one.
+- **Shared cache keys**: forecasts are requested for a canonical window of at least 3 days, so trips
+  departing a few hours apart reuse each other's cached nodes. Entries are fresh for 1 hour and kept for
+  6 hours as a fallback.
+- **Batching**: 100 locations per request, up to 4 batches in parallel. A batch that succeeds is cached
+  even if another one fails, so a retry only pays for what is missing.
+- **Point budget**: the heatmap grid is capped at `HEATMAP_MAX_POINTS` (250).
+- **Retry/backoff**: timeouts, 5xx and per-minute 429s are retried with exponential backoff and
+  `Retry-After`. Hourly or daily quota 429s are **not** retried (they cannot succeed within a request).
+- **Degraded mode**: if Open-Meteo fails, nodes with a cached copy up to 6 hours old are served from it
+  and the response says how many (`stats.stale_points`, plus a warning in the UI). If the heatmap fails,
+  the plan is still shown with a Retry button. Only if there is nothing to fall back on does the API
+  return 502 with Open-Meteo's own message ("Hourly API request limit exceeded").
+- **Cache backend**: a file cache locally (survives restarts); on Vercel there is no writable disk, so it
+  is per-instance memory unless `REDIS_URL` / `KV_URL` points at a shared Redis (recommended, e.g. Upstash).
+
+**Why not fetch the heatmap from the browser?** Fetching Open-Meteo directly from each browser would
+spread the quota across users' IPs, but it would mean a second copy of the risk rules and load logic in
+TypeScript deciding the colours, no cross-user cache, no way to use an API key without exposing it, and
+the what-if storm would have to be reimplemented client-side too. The server keeps one authoritative
+risk implementation and one cache shared by everyone; with the deduplication above, a repeated corridor
+costs zero upstream calls. For heavy use, set `OPEN_METEO_API_KEY` (commercial tier) rather than moving
+the logic to the browser.
 
 ## API reference
 
@@ -269,13 +347,15 @@ All endpoints are JSON under `/api/`.
   "destination": "Denver, CO",
   "departure": "2026-12-05T15:00:00Z",
   "load_weight_lb": 42000,
-  "intervals_miles": [10, 25, 50]
+  "intervals_miles": [10, 25, 50],
+  "scenario": null
 }
 ```
 
 `origin`/`destination` are either `{lat, lon, label?}` or free text (geocoded, first match).
 `departure` is ISO 8601 (naive values are UTC) within the next 10 days. `load_weight_lb` is 0–100,000.
-`intervals_miles` is optional (default all three).
+`intervals_miles` is optional (default all three). `scenario` is optional: `null` (real weather) or
+`"wind"`, `"rain"`, `"snow"` for a [simulated storm](#what-if-simulated-storm).
 
 Response (abridged):
 
@@ -288,6 +368,7 @@ Response (abridged):
     "25": {
       "recommendation": {
         "route_id": "B", "ranking": ["B", "C", "A"], "decided_by": "high_miles",
+        "summary": "Route B has the least weather risk. It takes 0h 52m longer than the fastest route (A), and the risk rules rank safety before time.",
         "comparisons": [{ "route_id": "A", "criterion": "high_miles", "winner_value": 0.0,
                           "other_value": 25.0, "text": "Fewer High miles than Route A: 0.0 mi vs 25.0 mi" }]
       },
@@ -312,16 +393,23 @@ Response (abridged):
   "corridor": [[[-96.797, 32.776], "..."]],
   "thresholds": { "wind": [{ "level": "moderate", "value": 25.0, "inclusive": true }, "..."] },
   "warnings": [],
-  "stats": { "weather_points": 143, "elapsed_ms": 3120 }
+  "scenario": null,
+  "stats": { "weather_points": 143, "stale_points": 0, "elapsed_ms": 3120 }
 }
 ```
 
+With a scenario, `scenario` is `{ "kind": "wind", "label": "High-wind front", "lon": …, "lat": …,
+"peak_time": "…", "radius_km": 95.4, "peak": 62.0, "unit": "mph" }` and `warnings[0]` starts with
+"Simulated weather".
+
 ### `POST /api/heatmap`
 
-Body: `{ "lines": [[[lon, lat], ...], ...], "departure": "...", "load_weight_lb": 42000 }` (send back the
-plan's `corridor`, up to 3 lines). Response: `points` ([lon, lat] per node), `times` (49 ISO hours),
-`wind_mph`, `rain_in_hr`, `snow_in_hr`, `risk` (level 0–4 with load rules), each indexed `[hour][node]`,
-plus `spacing_km`, `buffer_km` and `thresholds`.
+Body: `{ "lines": [[[lon, lat], ...], ...], "departure": "...", "load_weight_lb": 42000, "scenario": null }`
+(send back the plan's `corridor`, up to 3 lines, and its `scenario` storm object if any, so the heatmap
+shows the same storm). Response: `points` ([lon, lat] per node), `grid` (`lon_step`, `lat_step` in
+degrees), `times` (49 ISO hours), `wind_mph`, `rain_in_hr`, `snow_in_hr`, `risk` (level 0–4 with load
+rules, `null` where no forecast), each indexed `[hour][node]`, plus `spacing_km`, `buffer_km`,
+`thresholds`, `scenario` and `warnings` (stale data, simulation).
 
 ### `GET /api/geocode?q=Denver&limit=6`
 
@@ -354,23 +442,48 @@ make test-live   # backend checks against the real OSRM / Open-Meteo / Photon
   "rules only escalate", unit conversions, checkpoint count/spacing/ETA monotonicity/endpoints at 10,
   25 and 50 mi, ETA from variable segment speeds, forecast-hour selection, scoring and each tie-break
   level of the recommendation, loop removal, overlap de-duplication and the 3-route fill, corridor grid,
-  HTTP retry/backoff/429 handling, Open-Meteo batching and caching, and every endpoint with mocked HTTP
-  (respx) including validation and error mapping.
+  HTTP retry/backoff/429 handling (quota 429s not retried), Open-Meteo batching, partial-batch caching and
+  stale fallback, the storm scenario (shape, drift, max-overlay, placement, end-to-end through the
+  planner), the recommendation summaries, the Vercel entry point and settings (run in a subprocess with
+  `VERCEL=1`), and every endpoint with mocked HTTP (respx) including validation and error mapping.
 - **Live checks** (`-m live`): Dallas → Denver returns 3 plausible routes, and one checkpoint's wind is
   cross-checked against an independent direct Open-Meteo request.
 - **Frontend (Vitest + Testing Library)**: the frontend's mirror of the thresholds, timeline
-  interpolation, heatmap frame building, API error handling, form validation and load-rule hints,
+  interpolation, the heat raster (passes exactly through node values, reproduces linear fields, never
+  overshoots a peak, fades at the corridor edge, NaN fallback, colour scale and legend), what-if form and
+  simulated banner, heatmap failure and retry, API error handling, form validation and load-rule hints,
   combobox keyboard behaviour, results/recommendation rendering, timeline slider and playback.
 - **End-to-end (Playwright, real services)**: plan Dallas → Denver through the autocomplete, 3 routes and
   one recommendation, interval switching without a new request, checkpoint popups from the map canvas and
   from the list, route selection reflected on the map, 0–48 h scrubbing with **zero** API requests and a
-  measured per-hour update time, play/pause, metric switch, truck marker movement, loading and error
-  states, light theme, and a 390 px mobile layout without horizontal scroll. Screenshots land in
+  measured per-hour update time, play/pause, metric switch, truck marker movement, the legend's unit
+  ticks, a what-if windstorm (route A gains Severe/No Travel miles, the recommendation moves off it, and
+  the rendered heat value at grid nodes equals the node's wind score), a blizzard on the snow layer, the
+  heatmap-failure degraded mode, loading and error states, light theme, and a 390 px mobile layout without horizontal scroll. Screenshots land in
   `docs/screenshots/`.
 
 ## Deployment
 
 The app is deployment-ready but not deployed.
+
+**Vercel (one project)**: `vercel.json` builds the static Vite app (`frontend/dist`) and deploys
+`api/index.py`, which exposes the Django WSGI app as one Python 3.12 function (`maxDuration` 60 s).
+Rewrites send `/api/*` to the function and everything else to `index.html` (SPA fallback); hashed assets
+are cached as immutable.
+
+1. Import the repository in Vercel; leave the framework preset empty and the root directory as the repo
+   root (the build and install commands come from `vercel.json`).
+2. Set `DJANGO_SECRET_KEY`. Optional: `REDIS_URL` or `KV_URL` (shared cache across instances, strongly
+   recommended for the weather quota), `OPEN_METEO_API_KEY` + `OPEN_METEO_BASE_URL`.
+
+What changes on Vercel (`config/settings.py`, keyed on the `VERCEL` env var): `.vercel.app` and
+`VERCEL_URL` are added to `ALLOWED_HOSTS`; the cache is Redis when configured, else per-instance memory
+(there is no writable disk); upstream timeouts drop to 10 s with 2 retries so a request fits well inside
+60 s. There is no database to write to (the app is stateless). Python dependencies come from the root
+`requirements.txt`, exported from `backend/uv.lock` (`make requirements`; a test fails if they drift).
+
+Check it locally without an account: `make vercel-check` calls the function's WSGI app with `VERCEL=1`,
+and `make vercel-build` runs `vercel build` to produce `.vercel/output` (nothing is uploaded).
 
 **Single service (recommended)**: the root `Dockerfile` builds the React app, pre-compresses it, and runs
 Django with gunicorn + WhiteNoise serving both `/api` and the SPA (hashed assets cached as immutable).
@@ -386,15 +499,14 @@ docker run --rm -p 8000:8000 -e DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1 weather
   `DJANGO_CSRF_TRUSTED_ORIGINS`, `DJANGO_SECRET_KEY` and `DJANGO_REQUIRE_SECRET=1`. The container listens
   on `$PORT`.
 
-**Split frontend (Vercel / Netlify) + API elsewhere**: build `frontend/` with
+**Split frontend (Netlify etc.) + API elsewhere**: build `frontend/` with
 `VITE_API_BASE_URL=https://your-api.example.com` (build command `npm run build`, output `dist`, SPA
 fallback to `index.html`), and add the frontend origin to the API's `CORS_ALLOWED_ORIGINS`.
 
 **Production notes**
 
-- Open-Meteo's free tier is for non-commercial use and allows roughly 5,000 location-calls per hour; a
-  fresh plan uses about 150 checkpoint locations plus up to 300 heatmap nodes, and repeated trips are
-  served from cache. For heavier or commercial use set `OPEN_METEO_API_KEY` and
+- Open-Meteo's free tier is for non-commercial use (see
+  [quota handling](#weather-quota-and-failure-handling)). For heavier or commercial use set `OPEN_METEO_API_KEY` and
   `OPEN_METEO_BASE_URL=https://customer-api.open-meteo.com`. When a quota is hit, the UI shows
   Open-Meteo's own message (for example "Hourly API request limit exceeded").
 - The public OSRM demo server is best-effort. Point `OSRM_BASE_URL` at a self-hosted OSRM (or a truck
@@ -409,8 +521,11 @@ fallback to `index.html`), and add the frontend origin to the API's `CORS_ALLOWE
 - Checkpoint weather comes from a node ≤ ~5.5 km away (0.1° lattice) to share lookups.
 - The heatmap shows forecasts at fixed hours across the corridor; route risk uses each checkpoint's own
   ETA. The timeline's risk ribbon and truck marker connect the two.
-- Heatmap colours are a visual gradient on the same 0–4 scale; the authoritative levels are the
-  checkpoint classifications from the backend.
+- Heatmap colours interpolate between grid nodes (~10–30 km apart); the authoritative levels are the
+  checkpoint classifications from the backend. The risk metric interpolates the node levels, so it shows
+  where a level changes, not an exact boundary.
+- The what-if storm is a fixed idealised cell, not a meteorological model.
+- On Vercel without Redis each function instance has its own cache, so cache hits are less frequent.
 - Times are shown in the browser's time zone and sent to the API in UTC.
 
 ## Project layout
@@ -419,7 +534,8 @@ fallback to `index.html`), and add the frontend origin to the API's `CORS_ALLOWE
 backend/
   config/                 Django settings (env-driven), URLs (API + SPA fallback), WSGI
   routing/
-    domain/               Pure logic: risk, units, geo, sampling, forecast, scoring, routes, corridor
+    domain/               Pure logic: risk, units, geo, sampling, forecast, scoring, routes, corridor,
+                          scenario (what-if storm)
     services/             OSRM, Open-Meteo, Photon/Nominatim clients; HTTP retries and caching
     planner.py            Use-cases: build route options, plan trip, build heatmap
     presenters.py         JSON shaping and recommendation sentences
@@ -430,11 +546,15 @@ frontend/
   src/api/                Typed client and response types
   src/components/         Trip form, place combobox, results, route cards, timeline, legend
   src/map/                MapView (MapLibre), layer definitions, popup builder
-  src/lib/                Risk scale, heatmap frames, timeline maths, formatting, hour store
+  src/lib/                Risk scale, heat raster (interpolation + colours), heatmap frames,
+                          timeline maths, formatting, hour store
   e2e/                    Playwright tests against the real stack
 docs/
   screenshots/            Captured by the Playwright run
   LOOM_SCRIPT.md          Walkthrough outline
+api/index.py              Vercel Python function (Django WSGI app)
+vercel.json               Vercel build, function and rewrites
+requirements.txt          Python deps for Vercel (exported from backend/uv.lock)
 Dockerfile, render.yaml   Single-service deployment
-Makefile                  install / dev / test / lint / e2e / serve / docker
+Makefile                  install / dev / test / lint / e2e / serve / docker / vercel-check / vercel-build
 ```
