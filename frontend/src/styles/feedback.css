@@ -87,6 +87,11 @@
   }
 }
 
+.loading-note {
+  color: var(--text-muted);
+  font-size: 0.88rem;
+}
+
 .error-banner {
   margin-top: 18px;
   display: grid;
@@ -146,13 +151,15 @@
   backdrop-filter: blur(10px);
 }
 
+/* After a failed re-plan the previous plan stays on screen below the banner. */
+.error-banner-note {
+  color: var(--text-muted);
+  font-size: 0.86rem;
+}
+
+/* Phones: the legend says "Simulated" instead (no room for both in the corner). */
 @media (max-width: 899px) {
   .sim-banner[data-compact='true'] {
-    top: 8px;
-    left: auto;
-    right: 8px;
-    max-width: 46%;
-    padding: 6px 8px 6px 14px;
-    font-size: 0.74rem;
+    display: none;
   }
 }

@@ -18,6 +18,8 @@ interface Props {
   heatStatus: 'idle' | 'loading' | 'success' | 'error'
   /** Why the corridor forecast failed, or a notice about it (e.g. stale data). */
   heatMessage?: string | null
+  /** When a failed heatmap is fetched again automatically (epoch ms), if it will be. */
+  heatRetryAt?: number | null
   onRetryHeat?: () => void
   routeId: string
   /** Hours-of-service stops of the selected route. */
@@ -79,6 +81,21 @@ function Readout({
   )
 }
 
+/** "Retrying in 42 s." ticking once a second until the automatic retry. */
+function RetryCountdown({ at }: { at: number }) {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(id)
+  }, [])
+  const seconds = Math.max(0, Math.ceil((at - now) / 1000))
+  return (
+    <span data-testid="heat-retry-countdown">
+      {seconds > 0 ? `Retrying by itself in ${seconds} s.` : 'Retrying…'}
+    </span>
+  )
+}
+
 function ForecastTimelineImpl({
   departure,
   checkpoints,
@@ -88,6 +105,7 @@ function ForecastTimelineImpl({
   onHeatVisibleChange,
   heatStatus,
   heatMessage,
+  heatRetryAt = null,
   onRetryHeat,
   routeId,
   stops = NO_STOPS,
@@ -230,10 +248,16 @@ function ForecastTimelineImpl({
           <span>
             Corridor heatmap unavailable{heatMessage ? `: ${heatMessage}` : '.'} Routes, checkpoints
             and the recommendation above are complete.
+            {heatRetryAt !== null && (
+              <>
+                {' '}
+                <RetryCountdown at={heatRetryAt} />
+              </>
+            )}
           </span>
           {onRetryHeat && (
             <button type="button" className="text-button" onClick={onRetryHeat}>
-              Retry
+              {heatRetryAt !== null ? 'Retry now' : 'Retry'}
             </button>
           )}
         </p>

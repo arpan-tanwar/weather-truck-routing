@@ -1,18 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, fetchHeatmap, planTrip } from '../api/client'
 import type { HeatmapResponse, PlanRequest, PlanResponse } from '../api/types'
-
-/** Messages shown while the single plan request runs, timed to its real phases. */
-export const PLAN_STAGES: ReadonlyArray<{ afterMs: number; text: string }> = [
-  { afterMs: 0, text: 'Finding three distinct routes' },
-  { afterMs: 1400, text: 'Sampling checkpoints every 10, 25 and 50 miles' },
-  { afterMs: 2800, text: "Fetching each checkpoint's forecast for the hour you arrive" },
-  { afterMs: 5000, text: 'Scoring routes against the risk and load rules' },
-]
+import { planProgress, type PlanProgress } from './planStages'
 
 export type PlanState =
   | { status: 'idle' }
-  | { status: 'loading'; stage: number }
+  | ({ status: 'loading'; stage: number } & PlanProgress)
   | { status: 'success'; plan: PlanResponse }
   | { status: 'error'; message: string; previous: PlanResponse | null }
 
@@ -20,56 +13,101 @@ export type HeatState =
   | { status: 'idle' }
   | { status: 'loading' }
   | { status: 'success'; data: HeatmapResponse }
-  | { status: 'error'; message: string }
+  /** ``retryAt``: when the heatmap is fetched again by itself (epoch ms), if it will be. */
+  | { status: 'error'; message: string; retryAt: number | null }
 
+/** Automatic retries per plan when Open-Meteo's per-minute quota says "come back later". */
+export const MAX_AUTO_RETRIES = 2
+
+function retryAfterMs(err: unknown): number | null {
+  if (!(err instanceof ApiError) || err.status !== 503) return null
+  const seconds = Number(err.body?.retry_after_s)
+  return Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : null
+}
+
+/**
+ * Plan requests and the corridor heatmap that follows each plan.
+ *
+ * The heatmap always belongs to the last plan that *succeeded*: a new request
+ * leaves it alone, so if the new plan fails, the previous plan comes back with
+ * its heatmap intact. Only a successful plan replaces it.
+ */
 export function usePlanner() {
   const [plan, setPlan] = useState<PlanState>({ status: 'idle' })
   const [heat, setHeat] = useState<HeatState>({ status: 'idle' })
-  const controller = useRef<AbortController | null>(null)
-  const timers = useRef<number[]>([])
+  const planCtrl = useRef<AbortController | null>(null)
+  const heatCtrl = useRef<AbortController | null>(null)
+  const stageTimers = useRef<number[]>([])
+  const retryTimer = useRef<number | null>(null)
+  const autoRetries = useRef(0)
   const lastPlan = useRef<PlanResponse | null>(null)
 
-  const clearTimers = () => {
-    for (const t of timers.current) window.clearTimeout(t)
-    timers.current = []
+  const clearStageTimers = () => {
+    for (const t of stageTimers.current) window.clearTimeout(t)
+    stageTimers.current = []
+  }
+  const clearRetry = () => {
+    if (retryTimer.current !== null) window.clearTimeout(retryTimer.current)
+    retryTimer.current = null
   }
 
   useEffect(
     () => () => {
-      controller.current?.abort()
-      clearTimers()
+      planCtrl.current?.abort()
+      heatCtrl.current?.abort()
+      clearStageTimers()
+      clearRetry()
     },
     [],
   )
 
-  /** Fetch the corridor forecast; a failure leaves routes and checkpoints untouched. */
-  const loadHeat = useCallback(async (result: PlanResponse, signal: AbortSignal) => {
-    setHeat({ status: 'loading' })
-    try {
-      const data = await fetchHeatmap(result, signal)
-      setHeat({ status: 'success', data })
-    } catch (err) {
-      if ((err as Error).name === 'AbortError') return
-      setHeat({
-        status: 'error',
-        message: err instanceof ApiError ? err.message : 'The corridor forecast could not load.',
-      })
+  /** Fetch the corridor forecast for ``result``; a failure leaves the plan untouched. */
+  const loadHeat = useCallback((result: PlanResponse) => {
+    async function load(): Promise<void> {
+      clearRetry()
+      heatCtrl.current?.abort()
+      const ctrl = new AbortController()
+      heatCtrl.current = ctrl
+      setHeat({ status: 'loading' })
+      try {
+        const data = await fetchHeatmap(result, ctrl.signal)
+        setHeat({ status: 'success', data })
+      } catch (err) {
+        if ((err as Error).name === 'AbortError' || ctrl.signal.aborted) return
+        const wait = retryAfterMs(err)
+        const auto = wait !== null && autoRetries.current < MAX_AUTO_RETRIES
+        setHeat({
+          status: 'error',
+          message: err instanceof ApiError ? err.message : 'The corridor forecast could not load.',
+          retryAt: auto ? Date.now() + wait : null,
+        })
+        if (auto) {
+          autoRetries.current += 1
+          retryTimer.current = window.setTimeout(() => {
+            if (lastPlan.current === result) void load()
+          }, wait)
+        }
+      }
     }
+    return load()
   }, [])
 
   const submit = useCallback(
     async (req: PlanRequest) => {
-      controller.current?.abort()
-      clearTimers()
+      planCtrl.current?.abort()
+      clearStageTimers()
       const ctrl = new AbortController()
-      controller.current = ctrl
+      planCtrl.current = ctrl
 
-      setPlan({ status: 'loading', stage: 0 })
-      setHeat({ status: 'idle' })
-      PLAN_STAGES.forEach((stage, i) => {
+      const progress = planProgress(req)
+      setPlan({ status: 'loading', stage: 0, ...progress })
+      progress.stages.forEach((stage, i) => {
         if (i === 0) return
-        timers.current.push(
-          window.setTimeout(() => setPlan({ status: 'loading', stage: i }), stage.afterMs),
+        stageTimers.current.push(
+          window.setTimeout(
+            () => setPlan({ status: 'loading', stage: i, ...progress }),
+            stage.afterMs,
+          ),
         )
       })
 
@@ -77,8 +115,9 @@ export function usePlanner() {
       try {
         result = await planTrip(req, ctrl.signal)
       } catch (err) {
-        if ((err as Error).name === 'AbortError') return
-        clearTimers()
+        if ((err as Error).name === 'AbortError' || ctrl.signal.aborted) return
+        clearStageTimers()
+        // The previous plan and its heatmap (or its pending fetch) stay as they were.
         setPlan({
           status: 'error',
           message:
@@ -87,21 +126,20 @@ export function usePlanner() {
         })
         return
       }
-      clearTimers()
+      if (ctrl.signal.aborted) return
+      clearStageTimers()
       lastPlan.current = result
+      autoRetries.current = 0
       setPlan({ status: 'success', plan: result })
-
-      // Heatmap loads after the routes so the map is useful immediately.
-      await loadHeat(result, ctrl.signal)
+      // The heatmap loads after the routes so the map is useful immediately.
+      await loadHeat(result)
     },
     [loadHeat],
   )
 
   /** Ask for the corridor forecast again (after a failure), keeping the plan as is. */
   const retryHeat = useCallback(() => {
-    const current = lastPlan.current
-    const ctrl = controller.current
-    if (current && ctrl && !ctrl.signal.aborted) void loadHeat(current, ctrl.signal)
+    if (lastPlan.current) void loadHeat(lastPlan.current)
   }, [loadHeat])
 
   return { plan, heat, submit, retryHeat }
