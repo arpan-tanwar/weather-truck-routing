@@ -567,26 +567,85 @@ KINGDOM_HALL_OK = {
 }
 
 
-def _photon_by_area(request: httpx.Request) -> httpx.Response:
-    """World search finds the UK city; the North America search only a text near-miss."""
-    feature = KINGDOM_HALL_OK if "bbox" in request.url.params else LONDON_UK
-    return httpx.Response(200, json={"features": [feature]})
+LONDON_ON = {
+    "geometry": {"coordinates": [-81.25, 42.98]},
+    "properties": {"name": "London", "state": "Ontario", "country": "Canada"},
+}
+DALLAS_TX = {
+    "geometry": {"coordinates": [-96.79, 32.77]},
+    "properties": {"name": "Dallas", "state": "Texas", "country": "United States"},
+}
+
+
+def photon_by_area(north_america: list[Any], world: list[Any]) -> Any:
+    """Photon answering the North America search (bbox) and the worldwide one differently."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        features = north_america if "bbox" in request.url.params else world
+        return httpx.Response(200, json={"features": features})
+
+    return handler
 
 
 class TestResolve:
     @respx.mock
     def test_typed_place_abroad_is_rejected_not_swapped_for_a_local_near_miss(self) -> None:
-        respx.get(f"{PHOTON}/api/").mock(side_effect=_photon_by_area)
+        respx.get(f"{PHOTON}/api/").mock(side_effect=photon_by_area([KINGDOM_HALL_OK], [LONDON_UK]))
         with pytest.raises(geocoding.OutsideNorthAmerica) as info:
             geocoding.resolve("London, United Kingdom")
         assert info.value.place["label"] == "London, England, United Kingdom"
 
     @respx.mock
-    def test_typed_place_in_north_america_uses_the_world_match(self) -> None:
-        respx.get(f"{PHOTON}/api/").mock(return_value=httpx.Response(200, json=PHOTON_BODY))
-        place = geocoding.resolve("Dallas")
+    def test_country_named_abroad_is_rejected_even_with_a_namesake_here(self) -> None:
+        respx.get(f"{PHOTON}/api/").mock(side_effect=photon_by_area([LONDON_ON], [LONDON_UK]))
+        with pytest.raises(geocoding.OutsideNorthAmerica):
+            geocoding.resolve("London, United Kingdom")
+
+    @respx.mock
+    def test_bare_name_takes_the_first_north_american_suggestion(self) -> None:
+        """'London' typed: London, Ontario, the first suggestion, not London, UK."""
+        route = respx.get(f"{PHOTON}/api/").mock(
+            side_effect=photon_by_area([LONDON_ON], [LONDON_UK])
+        )
+        place = geocoding.resolve("London")
+        assert place is not None
+        assert place["label"] == "London, Ontario, Canada"
+        assert route.call_count == 1  # the suggestions search only
+
+    @respx.mock
+    def test_qualifier_found_in_the_suggestion(self) -> None:
+        respx.get(f"{PHOTON}/api/").mock(side_effect=photon_by_area([LONDON_ON], [LONDON_UK]))
+        place = geocoding.resolve("london, ontario")
+        assert place is not None
+        assert place["label"] == "London, Ontario, Canada"
+
+    @respx.mock
+    def test_abbreviated_state_keeps_the_north_american_match(self) -> None:
+        respx.get(f"{PHOTON}/api/").mock(side_effect=photon_by_area([DALLAS_TX], [DALLAS_TX]))
+        place = geocoding.resolve("Dallas, TX")
         assert place is not None
         assert place["label"] == "Dallas, Texas, United States"
+
+    @respx.mock
+    def test_no_namesake_here_and_abroad_is_rejected(self) -> None:
+        tokyo = {
+            "geometry": {"coordinates": [139.7, 35.7]},
+            "properties": {"name": "Tokyo", "country": "Japan"},
+        }
+        cafe = {
+            "geometry": {"coordinates": [-96.8, 32.8]},
+            "properties": {"name": "Tokyo Cafe", "city": "Dallas"},
+        }
+        respx.get(f"{PHOTON}/api/").mock(side_effect=photon_by_area([cafe], [tokyo]))
+        with pytest.raises(geocoding.OutsideNorthAmerica):
+            geocoding.resolve("Tokyo")
+
+    @respx.mock
+    def test_address_uses_the_world_match_when_in_north_america(self) -> None:
+        respx.get(f"{PHOTON}/api/").mock(return_value=httpx.Response(200, json=PHOTON_BODY))
+        place = geocoding.resolve("100 Main St, Dallas")
+        assert place is not None
+        assert place["label"] == "100 Main St, Dallas, Texas"
 
     @respx.mock
     def test_falls_back_to_the_north_america_search_when_photon_is_down(self) -> None:

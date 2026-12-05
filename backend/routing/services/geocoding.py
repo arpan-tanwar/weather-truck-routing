@@ -1,11 +1,15 @@
 """Place search via Photon (OSM-based, keyless) with Nominatim as fallback.
 
 Searches are limited to North America: this is a US trucking tool, and a match
-on another continent ("London" → England) can only produce an impossible trip.
+on another continent can only produce an impossible trip. Typed text that was
+not picked from the suggestions resolves to the same place the suggestions
+would show first (``resolve``).
 """
 
 from __future__ import annotations
 
+import re
+import unicodedata
 from typing import Any, TypedDict
 
 from django.conf import settings
@@ -143,19 +147,45 @@ def _world_best(query: str) -> Place | None:
         return None
 
 
+def _norm(text: str) -> str:
+    """Lower case, no accents or punctuation, single spaces: 'Montréal, QC' → 'montreal qc'."""
+    plain = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", plain.lower()).split())
+
+
+def _mentions(label: str, part: str) -> bool:
+    """Whether ``part`` appears in ``label`` as whole words ("United Kingdom")."""
+    return f" {_norm(part)} " in f" {_norm(label)} "
+
+
 def resolve(query: str) -> Place | None:
     """The place a typed (not picked) name means, or None if nothing matches.
 
-    The text is first matched worldwide: when its best match is elsewhere
-    ("London, United Kingdom") the trip is impossible, and taking the closest
-    North American text match instead would silently route somewhere else
-    entirely (a "Kingdom Hall" in Oklahoma). Raises OutsideNorthAmerica then.
+    Consistent with the suggestions list: the first North American suggestion
+    *named* like the text wins, so "London" is London, Ontario, the first
+    suggestion. Anything after a comma ("London, United Kingdom") must also
+    appear in that suggestion's label; when it does not, the text is matched
+    worldwide, and if that match is abroad and the extra words name it, the
+    trip is impossible: raises OutsideNorthAmerica rather than silently routing
+    to the North American namesake (or a "Kingdom Hall" in Oklahoma).
     """
     query = " ".join(query.split())
-    best = _world_best(query)
-    if best is not None and not in_north_america(best["lon"], best["lat"]):
-        raise OutsideNorthAmerica(query, best)
-    if best is not None:
-        return best
-    matches = search(query, limit=1)
-    return matches[0] if matches else None
+    head, *qualifiers = [part.strip() for part in query.split(",") if part.strip()] or [query]
+    suggestions = search(query)
+    named = next((p for p in suggestions if _norm(p["name"]) == _norm(head)), None)
+    if named is not None and all(_mentions(named["label"], q) for q in qualifiers):
+        return named
+    world = _world_best(query)
+    abroad = world is not None and not in_north_america(world["lon"], world["lat"])
+    if abroad and (
+        named is None
+        or any(
+            _mentions(world["label"], q) and not _mentions(named["label"], q) for q in qualifiers
+        )
+    ):
+        raise OutsideNorthAmerica(query, world)
+    if named is not None:
+        return named  # "Dallas, TX": the qualifier is an abbreviation
+    if world is not None:
+        return world  # an address or landmark whose name differs from the text
+    return suggestions[0] if suggestions else None
