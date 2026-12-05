@@ -36,6 +36,22 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers())
 
 describe('usePlanner', () => {
+  it('keeps the previous plan available while a new one loads', async () => {
+    const first = makePlan()
+    const pending = deferred<PlanResponse>()
+    plan.mockResolvedValueOnce(first).mockReturnValueOnce(pending.promise)
+    heatmap.mockResolvedValue(makeHeatmap())
+    const { result } = renderHook(() => usePlanner())
+    await act(() => result.current.submit(SHORT_TRIP))
+    act(() => void result.current.submit(LONG_TRIP))
+    expect(result.current.plan).toMatchObject({ status: 'loading', previous: first })
+    await act(async () => {
+      pending.resolve(makePlan())
+      await pending.promise
+    })
+    expect(result.current.plan.status).toBe('success')
+  })
+
   it('keeps the previous plan and its heatmap when a re-plan fails', async () => {
     const first = makePlan()
     const firstHeat = makeHeatmap()

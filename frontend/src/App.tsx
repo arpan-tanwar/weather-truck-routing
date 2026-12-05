@@ -52,12 +52,13 @@ export default function App({ search }: Props) {
   const [theme, setTheme] = useState<Theme>(initialTheme)
   const [focus, setFocus] = useState<FocusRequest | null>(null)
 
+  // While a new plan loads or after it fails, the last good plan stays on screen.
   const plan: PlanResponse | null =
     planState.status === 'success'
       ? planState.plan
-      : planState.status === 'error'
-        ? planState.previous
-        : null
+      : planState.status === 'idle'
+        ? null
+        : planState.previous
 
   // A new plan selects its recommended route and rewinds the timeline.
   const [planSeen, setPlanSeen] = useState<PlanResponse | null>(null)
@@ -120,7 +121,7 @@ export default function App({ search }: Props) {
 
   return (
     <div className="app" data-has-plan={Boolean(plan)}>
-      <div className="map-area">
+      <div className="map-area" data-busy={loading && Boolean(plan)}>
         <Suspense fallback={<div className="map map-loading" aria-hidden="true" />}>
           <MapView
             plan={plan}
@@ -135,6 +136,12 @@ export default function App({ search }: Props) {
             stops={stops}
           />
         </Suspense>
+        {loading && plan && (
+          <p className="map-busy" role="status" data-testid="map-busy">
+            <span className="map-busy-dot" aria-hidden="true" />
+            Planning the new trip · previous plan shown
+          </p>
+        )}
         {plan?.scenario && <SimulatedBanner scenario={plan.scenario} compact />}
         <Legend
           metric={metric}

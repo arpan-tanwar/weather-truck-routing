@@ -5,7 +5,8 @@ import { planProgress, type PlanProgress } from './planStages'
 
 export type PlanState =
   | { status: 'idle' }
-  | ({ status: 'loading'; stage: number } & PlanProgress)
+  /** ``previous``: the last plan that succeeded, still shown (dimmed) while loading. */
+  | ({ status: 'loading'; stage: number; previous: PlanResponse | null } & PlanProgress)
   | { status: 'success'; plan: PlanResponse }
   | { status: 'error'; message: string; previous: PlanResponse | null }
 
@@ -29,8 +30,8 @@ function retryAfterMs(err: unknown): number | null {
  * Plan requests and the corridor heatmap that follows each plan.
  *
  * The heatmap always belongs to the last plan that *succeeded*: a new request
- * leaves it alone, so if the new plan fails, the previous plan comes back with
- * its heatmap intact. Only a successful plan replaces it.
+ * leaves it and that plan (``previous``) on screen while it loads, so if the new
+ * plan fails, nothing has changed. Only a successful plan replaces them.
  */
 export function usePlanner() {
   const [plan, setPlan] = useState<PlanState>({ status: 'idle' })
@@ -100,12 +101,13 @@ export function usePlanner() {
       planCtrl.current = ctrl
 
       const progress = planProgress(req)
-      setPlan({ status: 'loading', stage: 0, ...progress })
+      const previous = lastPlan.current
+      setPlan({ status: 'loading', stage: 0, previous, ...progress })
       progress.stages.forEach((stage, i) => {
         if (i === 0) return
         stageTimers.current.push(
           window.setTimeout(
-            () => setPlan({ status: 'loading', stage: i, ...progress }),
+            () => setPlan({ status: 'loading', stage: i, previous, ...progress }),
             stage.afterMs,
           ),
         )

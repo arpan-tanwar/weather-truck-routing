@@ -6,7 +6,11 @@ import { ApiError, fetchHeatmap, planTrip } from './api/client'
 import type { PlanResponse } from './api/types'
 import { makeHeatmap, makePlan } from './test/fixtures'
 
-vi.mock('./map/MapView', () => ({ MapView: () => <div data-testid="map" /> }))
+vi.mock('./map/MapView', () => ({
+  MapView: ({ plan }: { plan: PlanResponse | null }) => (
+    <div data-testid="map" data-plan={plan ? plan.request.departure : 'none'} />
+  ),
+}))
 vi.mock('./api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./api/client')>()
   return { ...actual, planTrip: vi.fn(), fetchHeatmap: vi.fn() }
@@ -88,6 +92,32 @@ describe('App', () => {
     // The heatmap of the plan on screen is still there (the timeline reports no failure).
     expect(screen.queryByText(/Corridor heatmap unavailable/)).toBeNull()
     expect(heatmap).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the previous plan on the map, dimmed, while a new one loads', async () => {
+    const first = makePlan()
+    let finish: (p: PlanResponse) => void = () => undefined
+    plan
+      .mockResolvedValueOnce(first)
+      .mockReturnValueOnce(new Promise<PlanResponse>((resolve) => (finish = resolve)))
+    render(<App />)
+    await planExample()
+    expect(screen.getByTestId('map')).toHaveAttribute('data-plan', first.request.departure)
+    expect(screen.queryByTestId('map-busy')).toBeNull()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Plan routes' }))
+    // Not cleared: the same plan stays on the map, marked busy.
+    expect(screen.getByTestId('map')).toHaveAttribute('data-plan', first.request.departure)
+    expect(screen.getByTestId('map-busy')).toHaveTextContent('Planning the new trip')
+    expect(screen.getByTestId('map').closest('.map-area')).toHaveAttribute('data-busy', 'true')
+
+    const second = makePlan()
+    second.request.departure = '2030-01-02T12:00:00Z'
+    finish(second)
+    await waitFor(() =>
+      expect(screen.getByTestId('map')).toHaveAttribute('data-plan', second.request.departure),
+    )
+    expect(screen.queryByTestId('map-busy')).toBeNull()
   })
 
   it('brings the recommendation into view on phones, without animation if reduced', async () => {
