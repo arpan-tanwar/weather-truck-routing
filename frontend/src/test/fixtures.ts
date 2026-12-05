@@ -136,7 +136,7 @@ export function makePlan(): PlanResponse {
     thresholds: THRESHOLDS,
     scenario: null,
     warnings: [],
-    stats: { weather_points: 42, stale_points: 0 },
+    stats: { weather_points: 42, stale_points: 0, elapsed_ms: 900 },
   }
 }
 

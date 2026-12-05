@@ -61,11 +61,11 @@ sequenceDiagram
     API->>R: via-point routes (left/right offsets, 2 at a time)
   end
   API->>API: sample checkpoints at 10/25/50 mi, interpolate ETAs
-  API->>W: hourly forecasts, batches of 100 locations, in parallel
+  API->>W: hourly forecasts at the trip's lattice nodes (≤ 280), batches of 100
   API->>API: classify, score, rank
   API-->>UI: routes, checkpoints, summaries, recommendation
-  UI->>API: POST /api/heatmap (simplified route lines)
-  API->>W: 49 hourly frames for the corridor grid
+  UI->>API: POST /api/heatmap (route lines + weather_grid)
+  API->>W: grid nodes not cached yet (≤ 220 in all)
   API-->>UI: columnar arrays [hour][node]
   Note over UI: scrubbing re-colours one raster, no network
 ```
@@ -82,9 +82,10 @@ A trip is refused with a reason, never planned along a guess (`services/osrm.py`
 | Case | What happens |
 | --- | --- |
 | Place picked from the suggestions | Suggestions only come from North America (Photon `bbox`, Nominatim `countrycodes=us,ca,mx`). |
-| Place typed and not picked ("London, United Kingdom") | The text is matched **worldwide** first. If its best match is abroad the field error names it: "London, England, United Kingdom is outside North America." Matching only within North America would have silently picked a "Kingdom Hall" in Oklahoma. |
+| Place typed and not picked ("London") | Resolved like the first suggestion the driver would have seen: the first North American match whose name matches the text before the first comma (London, Ontario). Qualifiers after the comma must fit that match; if they fit a place abroad instead, it is refused by name: "London, United Kingdom" gives "London, England, United Kingdom is outside North America." A name with no North American match at all ("Tokyo") is refused the same way. |
 | Coordinates outside North America (API) | 400 on that field: "Trips must start and end in North America (US, Canada or Mexico)." |
 | A point OSRM can only reach by snapping far away (open sea, an island) | OSRM silently snaps to the nearest road, once 5,535 km away (New York → London snapped to Lisbon). Any endpoint snapped more than 5 km is rejected: 422 "No drivable road route found … The destination is 572 km from the nearest road that connects to the other end of the trip." |
+| OSRM error codes | Every OSRM `code` maps to our own message, never OSRM's text ("Impossible route between points"). `NoRoute`, `NoSegment`, `NoMatch` → 422 "No drivable road route found between these places. No road connects them (for example, one of them is on an island)."; request-shaped codes (`InvalidQuery`, `TooBig`, …) → 502 `routing_rejected` naming the code; anything unknown → 502 `upstream_unavailable`. |
 | Routes that need a ferry | The public OSRM server rejects `exclude=ferry` ("Exclude flag combination is not supported"), so ferries are detected from route steps (`mode: "ferry"`) and those routes dropped. If every route needs one: 422 "… needs a ferry crossing, which this planner does not use for trucks." |
 | Origin and destination less than 1 mile apart | Checked in the form (also for identical typed text) and again on the server **after** geocoding: 400 on `destination`, "Origin and destination are the same place (less than 1 mile apart)." |
 
@@ -129,7 +130,7 @@ and "via I-35, FM-306, US-281".
   and fleet governor setting). On the public OSRM server's car speeds this rarely binds (it already
   uses ≤ 65 mph on almost every segment), but it is applied before any ETA so a faster profile could
   not make a truck arrive early.
-- **Hours of service** (on by default, a checkbox in the form): a simplified FMCSA property-carrying
+- **Hours of service** (on by default; in the form's folded **Trip options**): a simplified FMCSA property-carrying
   model for one driver who starts the trip fresh, a **30-minute break after 8 h** of driving and a
   **10-hour rest after 11 h** of driving. Stops are placed at the exact mile where the driving clock
   hits those limits and push every later ETA, so the weather is checked when the truck really gets
@@ -147,10 +148,12 @@ departure time plus the **per-segment durations** (OSRM's, capped at 65 mph) acc
 (linearly interpolated inside a segment), plus every hours-of-service stop taken before it, so slow city
 stretches, fast interstates and overnight rests are all timed.
 
-**Time zones**: every time is shown in the browser's zone with its abbreviation ("Sat, 1:00 AM EST" on
-the timeline, popups, checkpoint list and route cards), the departure field is labelled "Your local
-time (EST)", and the API speaks UTC. A trip crossing a zone line is still shown in one zone, so ETAs
-never jump backwards.
+**Time zones**: the API speaks UTC and gives each checkpoint its IANA zone (`timezone`, from Open-Meteo's
+`timezone=auto`). A place's times are shown in that place's zone with its abbreviation: checkpoint rows
+and popups ("Tue, 11:00 AM MST" in Denver, "Tue, 12:00 PM CST" in Dallas), the route card's arrival (the
+destination's zone) and rest-stop tooltips (the nearest checkpoint's zone). The **timeline** is one
+continuous clock, so it stays in a single zone, the viewer's, labelled "your time"; the departure field
+is labelled "Your local time (CST)" too. An unknown zone falls back to the browser's.
 
 Each checkpoint represents the stretch of road halfway to its neighbours. These stretches tile the route
 exactly, so "miles at each level" always add up to the route length. The plan response contains all
@@ -182,10 +185,9 @@ Which forecast hour applies (`domain/forecast.py`):
   reported as *Unknown*, excluded from the average, and a warning is shown. Departures must be within
   the next 10 days and not in the past (15 minutes of grace).
 
-To keep within the free API quota, weather is fetched at the nearest node of a 0.1° lattice (a checkpoint
-is at most ~5.5 km from its node, comparable to the global models' resolution). Neighbouring checkpoints
-across routes and intervals, and the heatmap grid, share one cached forecast per node. See
-[Weather quota and failure handling](#weather-quota-and-failure-handling).
+Weather is fetched at the nearest node of a lattice (`domain/lattice.py`), not at each checkpoint, so
+neighbouring checkpoints across routes and intervals share one lookup. The lattice is 0.1° unless that
+would need more than 280 locations; see [Weather quota and failure handling](#weather-quota-and-failure-handling).
 
 ## Risk rules and boundary decisions
 
@@ -227,8 +229,10 @@ explain what set the level ("Severe because of the load rule. Wind 35–44 mph w
 3. Lowest **average risk**
 4. Shortest **travel time**
 
-Miles are compared at 0.1 mi and average risk at 0.01 so float noise never decides a recommendation; a
-full tie keeps the faster route. The API returns a `summary` of the decision that **names the values that
+Miles are compared at 0.1 mi and average risk at 0.01 so float noise never decides a recommendation.
+Routes equal on every criterion, travel time included, are a **full tie**: the earlier letter is listed
+first, and the text says exactly that ("Ties with Route C on risk and travel time; Route B is listed
+first by its letter.") rather than inventing a reason. The API returns a `summary` of the decision that **names the values that
 decided it** against the fastest route (so a recommendation that flips on 0.00 vs 0.02 average risk says
 so instead of looking arbitrary) and, for every other route, the first criterion that separated it from
 the winner, which the UI shows as sentences:
@@ -237,6 +241,7 @@ the winner, which the UI shows as sentences:
 | --- | --- |
 | Every route Low | "All routes are Low risk, so the fastest one is recommended." |
 | Same risk everywhere | "All routes carry the same weather risk, so the fastest one is recommended." |
+| Same risk and same time | "All routes are Low risk, and Route A takes the same time as Route B, so it is listed first by its letter." |
 | Safer route is slower | "Route B has the least weather risk. Severe miles are equal; it has 0.0 mi of High conditions vs 25.0 mi on Route A. It takes 1h 30m longer than the fastest route (A), and the risk rules rank safety before time." |
 | Decided by a small average | "Route B has the least weather risk. Severe and High miles are equal, so average risk decides: 0.00 vs 0.02 on Route A (0 = all Low, 4 = all No Travel), and even a small difference counts. …" |
 | Safest is also fastest | "Route A is both the lowest-risk and the fastest option." |
@@ -245,44 +250,44 @@ the winner, which the UI shows as sentences:
 ## Corridor heatmap and timeline
 
 - **Grid** (`domain/corridor.py`): a regular lon/lat grid keeping nodes within a buffer (5 % of trip
-  length, 20–50 km) of any route. Candidate steps are 0.05° and whole multiples of the checkpoints'
-  0.1° lattice (so heatmap nodes share cached forecasts with checkpoints), with the east-west step
-  widened by 1/cos(latitude) so cells stay close to square on the ground. The **finest** candidate whose
-  corridor holds at most `HEATMAP_MAX_POINTS` (250) nodes wins; when it still fits, a half-step margin
-  ring beyond the buffer lets the edge be interpolated rather than clipped. The response includes the
-  step (`grid.lon_step`, `grid.lat_step`) so the browser treats it as a grid, not a point cloud.
+  length, 20–50 km) of any route, with the east-west step widened by 1/cos(latitude) so cells stay close
+  to square on the ground. Steps are 0.05° or whole multiples of 0.1°. The finest grid holding at most
+  `HEATMAP_MAX_POINTS` (220) nodes is found first; then the first grid **aligned** with the plan's weather
+  lattice (each step a multiple or a divisor of the lattice step, so nodes land on lattice nodes and reuse
+  the plan's cached forecasts) is used if it is at most 10 % coarser. When it still fits, a half-step
+  margin ring beyond the buffer lets the edge be interpolated rather than clipped. The browser sends the
+  plan's `weather_grid` back with the heatmap request; the response carries the grid steps so the
+  browser treats it as a grid, not a point cloud.
 - **How coarse it gets**: the node count grows with corridor *area*, about length × 2 × buffer, so a
-  fixed budget means spacing grows roughly with the square root of trip length. Measured with the
-  real routes:
+  fixed budget means spacing grows roughly with the square root of trip length. Measured with the real
+  OSRM routes on 5 Dec 2026 (no weather calls needed to count):
 
-  | Trip | Route length (approx.) | Nodes | Step (lat × lon) | Spacing |
-  | --- | --- | --- | --- | --- |
-  | Austin → San Antonio | 130 km | 231 | 0.05° × 0.1° | ~6 km |
-  | Dallas → Denver | 1,280 km | 250 | 0.3° × 0.4° | ~33 km |
-  | Chicago → New York | 1,270 km | 245 | 0.3° × 0.3° | ~33 km |
-  | Seattle → Atlanta | 4,250 km | 201 | 0.6° × 0.7° | ~67 km |
-  | Seattle → Atlanta, `OPEN_METEO_API_KEY` set | 4,250 km | 365 | 0.4° × 0.6° | ~44 km |
+  | Trip | Longest route | Plan lattice (lat × lon) | Plan locations | Heatmap nodes, step | Shared | Cold total |
+  | --- | --- | --- | --- | --- | --- | --- |
+  | Austin → San Antonio | 162 km | 0.1° (≤ 7 km) | 25 | 196, 0.05° × 0.1° (~10 km) | 25 | 196 |
+  | Dallas → Denver | 1,418 km | 0.1° (≤ 7 km) | 235 | 182, 0.4° × 0.4° (~44 km) | 13 | 404 |
+  | Chicago → New York | 1,500 km | 0.1° (≤ 7 km) | 193 | 184, 0.3° × 0.4° (~34 km) | 13 | 364 |
+  | Seattle → Atlanta | 4,452 km | 0.3° × 0.4° (≤ 24 km) | 277 | 181, 0.6° × 0.8° (~68 km) | 78 | 380 |
+  | Miami → Seattle | 5,462 km | 0.4° × 0.5° (≤ 32 km) | 268 | 212, 0.6° × 0.8° (~71 km) | 13 | 467 |
 
-  The smoothing below hides the cells, but a coast-to-coast field is a regional overview: the route
-  risk always comes from each checkpoint's own forecast.
-- **Why the budget is fixed on the free tier**: Open-Meteo counts every location in a request against
-  ~600/minute, 5,000/hour and 10,000/day. A cold coast-to-coast plan already needs ~670 checkpoint
-  locations (three ~4,300 km routes at 10/25/50 mi share a 0.1° lattice), so it uses the whole
-  minute by itself. A cold trip like that costs ~870 locations with a 250-node heatmap (about five
-  such trips per hourly quota) and ~1,070 with 400 nodes (about four), for spacing only ~25 % finer,
-  and the heatmap would still have to wait for the next minute. With a key (commercial tier, much
-  higher limits) the budget scales with the longest route: 1× up to 1,500 km, up to 1.6× (400 nodes).
+  "Shared" heatmap nodes are already in the cache from the plan, so the cold total is what one new trip
+  costs against the per-minute quota. Smoothing hides the cells, but a coast-to-coast field is a regional
+  overview: route risk always comes from the checkpoints. With `OPEN_METEO_API_KEY` set, the plan keeps
+  the 0.1° lattice and the heatmap budget grows with the longest route (1× up to 1,500 km, up to 1.6×).
 - **Time base**: hour 0 is the departure hour; the slider covers +0 to +48 h (49 frames). The heatmap
   endpoint accepts a departure up to 6 h in the past (plans allow 15 minutes), so Retry still works on
   a plan made an hour ago. Each node
   stores wind, rain, snow and the composite level **with the user's load applied**.
 - **What the colour means** (`lib/heatRaster.ts`): the field encodes the forecast **value**, not point
-  density. Each metric maps onto a continuous 0–5 score whose integer bands are the risk levels (wind
-  25 mph is the start of Moderate, 55 mph the start of No Travel, and so on), so a hue always means the
-  same thing as a checkpoint dot of that colour. Within a band the opacity rises with the value; at a
-  threshold the two colours cross-fade over a short distance instead of switching on a hard line. Calm
-  air is a faint green wash. The legend draws the same gradient with ticks at the band limits in real
-  units (mph, in/hr) or, for the risk metric, the level names.
+  density, and a hue always means the same as a checkpoint dot of that colour.
+  - **Risk** (the default layer) is discrete: each node holds the backend's level (load rules applied),
+    the field is interpolated **in space only**, and every pixel takes the flat colour of the nearest
+    level. A Low node next to a threshold stays Low-green rather than blending toward Moderate; the
+    legend is five hard-edged blocks.
+  - **Wind, rain, snow** are continuous: each maps onto a 0–5 score whose integer bands are the levels
+    (wind 25 mph starts Moderate, 55 mph No Travel), opacity rises within a band and colours cross-fade
+    briefly at a threshold. The legend draws the same gradient with ticks at the limits in mph or in/hr.
+  - Calm air is a faint green wash.
 - **Rendering**: one MapLibre `image` source + `raster` layer covering the corridor. When a heatmap
   arrives, the browser builds a raster (up to 1024 px a side, rows evenly spaced in Web Mercator so it
   lines up with the basemap) and precomputes, for every pixel inside the corridor, the 16 grid nodes and
@@ -299,8 +304,11 @@ of ending in grid-cell stair steps (a unit test fails on the old cell-shaped edg
   On the E2E run (Dallas → Denver, ~560×590 px raster) the build takes ~120 ms once and each hour step
   ~33 ms median, two 60 fps frames; the suite asserts zero API requests while scrubbing.
 - **Timeline**: play/pause, metric switch, and a 49-cell risk ribbon showing the selected route's risk at
-  the truck's position for each hour (hatched while it is parked at a rest stop), while a truck marker
-  moves along the route on the map. On phones it is a compact two-row bar (about 95 px) with the metric
+  the truck's position for each hour (hatched while it is parked at a rest stop; the first cell is the
+  departure itself), while a truck marker moves along the route on the map. The marker follows the
+  road: its mile is interpolated between checkpoint ETAs, then placed on the route geometry (cumulative
+  distances computed once per route, binary search per frame), so it never cuts a corner. Near either
+  end of the trip the pin stands taller so it does not cover the origin or destination marker. On phones it is a compact two-row bar (about 95 px) with the metric
   switch behind a **Layers** button, so the map keeps most of the screen.
 - **Camera fit** (`map/fitPadding.ts`): the trip is fitted with padding computed from the **measured**
   boxes of everything floating over the map (planner panel, legend, timeline, banners, controls), and
@@ -311,15 +319,19 @@ of ending in grid-cell stair steps (a unit test fails on the old cell-shaped edg
   ("Corridor heatmap unavailable: … Routes, checkpoints and the recommendation above are complete.") with
   a **Retry now** button. When the failure is Open-Meteo's per-minute limit (503 with `retry_after_s`)
   the browser retries by itself, at most twice, with a countdown.
-- **A failed re-plan changes nothing**: the heatmap belongs to the last plan that succeeded. Planning a
-  new trip leaves it in place, so if the new request fails, the previous routes come back with their
-  heatmap and an error banner saying the previous plan is still shown (unit test in
-  `usePlanner.test.tsx`, E2E "a failed re-plan keeps the previous plan and its heatmap").
+- **Re-planning keeps the map**: while a new plan loads, the last plan stays on the map, dimmed, with a
+  "Planning the new trip · previous plan shown" pill. If the new request fails, nothing changes on the
+  map (the heatmap belongs to the last plan that succeeded) and an error banner says the previous plan is
+  still shown. The camera fits a trip only when a **new** plan arrives (keyed on the plan object), so a
+  failure or a re-render never snaps back a view the driver has panned (unit tests in
+  `App.test.tsx` and `usePlanner.test.tsx`; E2E "a failed re-plan keeps the previous plan and its
+  heatmap").
 
 ## What-if: simulated storm
 
-On a calm day every route is Low risk, which makes it hard to see the risk rules work. The trip form has
-a collapsed **What-if: simulate a storm** section (Off by default) with three presets:
+On a calm day every route is Low risk, which makes it hard to see the risk rules work. The form's folded
+**Trip options** box has a **What-if storm** switch (Off by default; the box's summary names the storm and
+is tinted while one is on) with three presets:
 
 | Preset | Raises | Core value | Exceeds |
 | --- | --- | --- | --- |
@@ -341,18 +353,31 @@ dispatch", and the response echoes `scenario` with the storm's position and peak
 
 ## Weather quota and failure handling
 
-Open-Meteo's free tier allows roughly 600 calls/minute, 5,000/hour and 10,000/day, where a call covering
-many locations counts per location. A fresh Dallas → Denver plan needs ~150 checkpoint locations and up
-to 250 heatmap nodes. `services/weather.py` and `services/http.py` keep that cheap and survivable:
+Open-Meteo's free tier allows roughly 600 locations/minute, 5,000/hour and 10,000/day: a request for
+many locations counts each one. A coast-to-coast trip has ~1,300 checkpoints (three routes at 10, 25 and
+50 mi), so checkpoints are never fetched where they are.
 
-- **Dedupe and share**: checkpoints and heatmap nodes snap to the same 0.1° lattice and every interval
-  (10/25/50 mi) shares the lookups, so the three intervals cost no more than the 10 mi one.
-- **Shared cache keys**: forecasts are requested for a canonical window of at least 3 days, so trips
-  departing a few hours apart reuse each other's cached nodes. Entries are fresh for 1 hour and kept for
-  6 hours as a fallback.
-- **Batching**: 100 locations per request, up to 8 batches in parallel. A batch that succeeds is cached
+- **One lattice per trip, bounded** (`domain/lattice.py`): each checkpoint takes the forecast of the
+  nearest node of a regular lon/lat lattice, and checkpoints sharing a node (other routes, other
+  intervals, neighbours) share one lookup. The lattice is the finest near-square one, in 0.1° multiples,
+  on which the trip needs at most `WEATHER_PLAN_MAX_LOCATIONS` (280) nodes. Short and medium trips get
+  0.1° (a checkpoint is ≤ ~7 km from its node, about the resolution of the models behind Open-Meteo);
+  Seattle → Atlanta gets 0.3° × 0.4° (≤ 24 km), Miami → Seattle 0.4° × 0.5° (≤ 32 km). That is the
+  **resolution trade-off**: on the longest trips a checkpoint's weather may come from a point up to
+  ~30 km away, which still resolves fronts and storm systems but can blur a small convective cell. With
+  `OPEN_METEO_API_KEY` set there is no small per-minute quota and the lattice stays 0.1°.
+- **Plan + heatmap stay under the minute**: the plan is capped at 280 locations and the heatmap at 220
+  nodes, laid on the same lattice where possible (see the table in
+  [Corridor heatmap](#corridor-heatmap-and-timeline)), so a cold trip costs at most 500 and usually far
+  less (Seattle → Atlanta 380, Miami → Seattle 467), below ~600/minute by construction.
+- **Cache shared across trips**: one entry per location holds its forecast and the dates it covers, and
+  serves any request inside them. Every request starts the day before the departure's UTC date (local
+  dates lag UTC in North America) and spans at least 4 days, so the heatmap (49 h) always reuses the
+  plan's entries, and other trips departing within a day or two reuse them as well; a trip longer than
+  that window fetches its longer window once. Entries are fresh for 1 hour and kept for 6 hours as a
+  fallback.
+- **Batching**: 100 locations per request, up to 4 batches in parallel. A batch that succeeds is cached
   even if another one fails, so a retry only pays for what is missing.
-- **Point budget**: the heatmap grid is capped at `HEATMAP_MAX_POINTS` (250; see the grid table above).
 - **Retry/backoff**: timeouts, 5xx and short 429s ("too many concurrent requests", or a `Retry-After`
   of 5 s or less) are retried with exponential backoff. A **per-minute** quota 429 is not slept on inside
   the request: the API answers at once with 503 `upstream_busy`, `retry_after_s` and a `Retry-After`
@@ -365,17 +390,11 @@ to 250 heatmap nodes. `services/weather.py` and `services/http.py` keep that che
 - **Cache backend**: a file cache locally (survives restarts); on Vercel there is no writable disk, so it
   is per-instance memory unless `REDIS_URL` / `KV_URL` points at a shared Redis (recommended, e.g. Upstash).
 
-**Long trips and latency.** A cold Seattle → Atlanta plan (three ~4,300 km routes, 668 weather
-locations) is dominated by OSRM: the main request plus two rounds of via-point requests for the third
-route. Our own work was trimmed: OSRM geometry comes as `polyline6` (about half the bytes of GeoJSON),
-cumulative distances are computed once per route and reused for sampling, resampling and via points,
-the overlap test uses at most 2,000 samples per route, and weather batches run 8 at a time. Measured
-in-process with an empty cache on 5 Dec 2026: before 13.5 s for the plan (OSRM ~8.4 s, weather ~4 s
-including a per-minute retry); after 11.4 s (OSRM 9.6 s that night, weather 1.5 s). Warm-cache CPU time
-for the same plan went from 2.2 s to 0.8 s. The browser shows slower, explained progress stages for
-trips over 900 straight-line miles. On the free tier the plan uses the whole per-minute quota, so the
-coast-to-coast heatmap arrives on the automatic retry about a minute later; with a key it follows
-immediately.
+**Long trips and latency.** A cold coast-to-coast plan is dominated by OSRM: the main request plus
+rounds of via-point requests for the third route. Our own work is small: OSRM geometry comes as
+`polyline6`, cumulative distances are computed once per route and reused for sampling, resampling and
+via points, and the overlap test uses at most 2,000 samples per route. The browser shows slower,
+explained progress stages for trips over 900 straight-line miles.
 
 **Why not fetch the heatmap from the browser?** Fetching Open-Meteo directly from each browser would
 spread the quota across users' IPs, but it would mean a second copy of the risk rules and load logic in
@@ -396,22 +415,28 @@ the logic to the browser.
   via points (a synthetic FM 306 zig-zag) vs real switchbacks, the 90 %/80 % similarity rule and the
   3-route fill with its "fewer routes" warning, road-ref route names, the 65 mph cap and hours-of-service
   stops (exact placement, ETAs after a rest, weather looked up at the delayed ETA), endpoint snap
-  distance, ferry detection, North America geocoding (typed foreign places rejected, not swapped for a
-  local near-miss), same-place after geocoding, the heatmap's 6 h past-departure window, corridor grid
-  (fine 0.05° lattice, edge margin ring, finest grid within the budget, near-square cells, budget
-  scaling only with an API key), polyline6 decoding, the precipitation-bucket end time,
+  distance, ferry detection, every OSRM error code mapped to our own message, North America geocoding
+  (typed "London" resolves to Ontario, "London, United Kingdom" is refused by name), same-place after
+  geocoding, the heatmap's 6 h past-departure window, the weather lattice (finest within 280 locations,
+  bounded on coast-to-coast checkpoint sets, a node never further than half a cell diagonal), forecast
+  windows and cache coverage, corridor grid (edge margin ring, finest grid within the budget, aligned
+  with the plan's lattice, near-square cells, budget scaling only with an API key), checkpoint time
+  zones, unused response fields absent, polyline6 decoding, the precipitation-bucket end time,
   HTTP retry/backoff/429 handling (hourly/daily quota 429s not retried, per-minute 429s answered at once
   as 503 with `retry_after_s`), Open-Meteo batching, partial-batch caching and
   stale fallback, the storm scenario (shape, drift, max-overlay, placement, end-to-end through the
   planner), the recommendation summaries, the Vercel entry point and settings (run in a subprocess with
-  `VERCEL=1`), and every endpoint with mocked HTTP (respx) including validation and error mapping.
+  `VERCEL=1`), the full-tie wording, and every endpoint with mocked HTTP (respx) including validation
+  and error mapping.
 - **Live checks** (`-m live`): Dallas → Denver returns 3 plausible routes, and one checkpoint's wind is
   cross-checked against an independent direct Open-Meteo request.
 - **Frontend (Vitest + Testing Library)**: the frontend's mirror of the thresholds, timeline
-  interpolation, the heat raster (passes exactly through node values, reproduces linear fields, never
+  interpolation (the truck on the road geometry, the departure hour on the ribbon), the heat raster (passes exactly through node values, reproduces linear fields, never
   overshoots a peak, fades at the corridor edge by distance with no grid-cell steps, NaN fallback, colour
-  scale and legend), fit padding from overlay boxes, rest stops in the truck position and ribbon, time
-  zone labels, every form error shown at once, what-if form and
+  scale and legend, flat colours per level on the risk layer), fit padding from overlay boxes, rest stops
+  in the truck position and ribbon, time zones (Denver MST, Dallas CST, fallback), every form error shown
+  at once, the Trip options box and what-if form, the Shortest tag and tie text, keyboard order (form
+  before map) and the skip link, the dimmed previous plan while re-planning, and the
   simulated banner, heatmap failure and retry, the planner hook (a failed re-plan keeps the previous plan
   and heatmap, automatic heatmap retry on 503, long-trip progress stages), the app shell (mobile scroll
   to the recommendation and its reduced-motion variant, selection following the recommendation across
@@ -423,10 +448,13 @@ the logic to the browser.
   measured per-hour update time, play/pause, metric switch, truck marker movement, the legend's unit
   ticks, a what-if windstorm (route A gains Severe/No Travel miles, the recommendation moves off it, and
   the rendered heat value at grid nodes equals the node's wind score), a blizzard on the snow layer, the
-  heatmap-failure degraded mode, a failed re-plan that keeps the previous plan and its heatmap, loading and error states (all form errors at once), light theme, a
+  heatmap-failure degraded mode, a failed re-plan that keeps the previous plan dimmed while loading and
+  its heatmap and camera after, checkpoint ETAs in each place's zone (CST in Dallas, MST in Denver),
+  loading and error states (all form errors at once), light theme, a
   390 px mobile layout without horizontal scroll, scrolled to the recommendation, with every control's
   touch target at least 44 px, and **trip checks**: New York → "London, United
-  Kingdom" refused in the UI, coordinates abroad (400) and at sea (422) refused by the API, the same
+  Kingdom" refused in the UI, Detroit → typed "London" planned to London, Ontario, Dallas → Honolulu
+  refused in our words (never OSRM's "Impossible route"), coordinates abroad (400) and at sea (422) refused by the API, the same
   place twice caught before any request, Austin → San Antonio routes pairwise distinct (never ≥ 90 %
   shared, ≥ 80 % only with ≥ 20 km of own road) with no out-and-back spur, and both trip ends inside the
   visible map and clear of every overlay on desktop and phone. Screenshots land in
@@ -439,13 +467,14 @@ the logic to the browser.
   [Truck timing](#truck-timing-speed-cap-and-hours-of-service)).
 - Trips are limited to North America (US, Canada, Mexico) and to road-only routes (no ferries).
 - "Wind" means sustained 10 m wind; gusts are informational.
-- Checkpoint weather comes from a node ≤ ~5.5 km away (0.1° lattice) to share lookups.
+- Checkpoint weather comes from the nearest lattice node: ≤ ~7 km away on most trips, up to ~30 km on
+  coast-to-coast trips without an API key (see [quota](#weather-quota-and-failure-handling)).
 - The heatmap shows forecasts at fixed hours across the corridor; route risk uses each checkpoint's own
   ETA. The timeline's risk ribbon and truck marker connect the two.
-- Heatmap colours interpolate between grid nodes (about 6 km apart on short trips, 33 km on
-  Dallas → Denver, 67 km coast to coast; see [Corridor heatmap](#corridor-heatmap-and-timeline)); the authoritative levels are the
-  checkpoint classifications from the backend. The risk metric interpolates the node levels, so it shows
-  where a level changes, not an exact boundary.
+- Heatmap colours interpolate between grid nodes (about 10 km apart on short trips, 44 km on
+  Dallas → Denver, ~70 km coast to coast; see [Corridor heatmap](#corridor-heatmap-and-timeline)); the
+  authoritative levels are the checkpoint classifications from the backend. The risk layer shows where a
+  level changes between nodes, not an exact boundary.
 - The what-if storm is a fixed idealised cell, not a meteorological model.
 - On Vercel without Redis each function instance has its own cache, so cache hits are less frequent.
-- Times are shown in the browser's time zone, labelled with its abbreviation, and sent to the API in UTC.
+- A place's times are shown in its own zone; the timeline uses the viewer's zone. The API speaks UTC.

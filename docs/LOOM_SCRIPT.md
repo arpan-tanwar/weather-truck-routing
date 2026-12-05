@@ -23,8 +23,10 @@ a route through a forecast storm) to show non-green risk.
 - Departure defaults to the next full hour. Change the load from 34,000 to 44,000 lb and read the hint:
   "Over 40,000 lb: wind of 35–44 mph is Severe, 45 mph or more No Travel." The hint tracks the
   same load rules the backend applies.
-- Point at the "Hours-of-service rest stops" checkbox (on by default): a 30-minute break after 8 h of
-  driving and a 10-hour rest after 11 h, so later ETAs, and the weather checked at them, are realistic.
+- Point at the folded **Trip options** box; its summary says "Rest stops". Open it: hours-of-service
+  rest stops are on by default (a 30-minute break after 8 h of driving, a 10-hour rest after 11 h, so
+  later ETAs, and the weather checked at them, are realistic), and the what-if storm is Off. Close it:
+  the default form stays calm.
 - Press Plan routes. Narrate the progress steps: finding three distinct routes, sampling checkpoints,
   fetching each checkpoint's forecast for the hour you arrive, scoring. On a phone the page scrolls to
   the recommendation by itself when the plan arrives.
@@ -33,15 +35,17 @@ a route through a forecast storm) to show non-green risk.
 
 - Read the headline ("Take Route B") and the reasons, one sentence per competitor, each naming the
   criterion that decided it: "Fewer High miles than Route A: 0.0 mi vs 25.0 mi" or "Faster than
-  Route C".
+  Route C". A full tie says so plainly: "Ties with Route C on risk and travel time; Route B is listed
+  first by its letter."
 - Point out that the summary names the decisive values. When the pick looks surprising, for example a
   slower route chosen on a calm day, it says why: "Severe and High miles are equal, so average risk
   decides: 0.00 vs 0.02 on Route A (0 = all Low, 4 = all No Travel), and even a small difference
   counts." A single Moderate checkpoint is enough to flip it, by design: safety before time.
 - Explain the ranking order: No Travel miles first (a route with any is not drivable), then Severe
   miles, High miles, average risk, then travel time.
-- Walk through a route card: its name from the road refs ("via US-287, I-25"), distance, travel time
-  (driving plus rest stops), arrival with time zone, the Z (rest) and B (break) stops on the map, the stacked bar of miles per level, Severe /
+- Walk through a route card: its name from the road refs ("via US-287, I-25"), the Fastest / Shortest
+  tags, distance, travel time (driving plus rest stops), arrival in the destination's time zone (MST for
+  Denver), the Z (rest) and B (break) stops on the map, the stacked bar of miles per level, Severe /
   High miles and average risk.
 - Toggle 10 / 25 / 50 mi. "All three intervals come back in one response, so this is instant; with
   10-mile sampling a short storm is less likely to slip between checkpoints." If the recommendation
@@ -54,29 +58,34 @@ a route through a forecast storm) to show non-green risk.
   ("Severe because of the load rule"). The popup names the exact hours: wind is the forecast for the
   hour nearest the ETA, rain and snow the total for the hour that contains it ("3:00–4:00 AM"). Mention gusts are shown for context; the rules use sustained wind.
 - Open "Show N checkpoints" in the card: the same data as a keyboard-friendly list; clicking a row flies
-  the map there.
+  the map there. Each ETA is in that place's own zone: CST leaving Dallas, MST arriving in Denver. The
+  timeline, a single clock, stays in your zone and says "your time".
 
 ## 5. Heatmap and timeline (4:30–5:45)
 
 - Drag the timeline from Depart to +48h. "The 49 hourly frames for the corridor are downloaded once.
-  The colour is the forecast value itself, interpolated smoothly between grid nodes and faded out at
-  the corridor edge; scrubbing re-colours one raster in about two frames and never touches the network."
-- Point at the truck marker moving along the selected route and the risk ribbon above the slider: the
-  risk at the truck's position for each hour, ending at arrival.
+  On the Risk layer each level is one flat colour, smoothed only in space, so a hue always means a level;
+  scrubbing re-colours one raster in about two frames and never touches the network."
+- Point at the truck marker following the road (not cutting corners) and the risk ribbon above the
+  slider: the risk at the truck's position for each hour, from the departure hour to arrival.
 - Press play. Switch the heatmap between Risk, Wind, Rain and Snow and note the legend's ticks in mph
   and in/hr at the risk thresholds.
-- If the real weather is calm: open "What-if: simulate a storm", pick Windstorm and plan again. Point at
+- If the real weather is calm: open **Trip options**, pick the Windstorm what-if and plan again (the
+  folded box now reads "Windstorm simulated"). Point at
   the "Simulated weather" banner, the storm on the fastest route, and the recommendation moving to a
   detour. "Same pipeline, only the input forecast is overlaid; it is never shown as real weather."
-- Mention degraded mode: if the corridor forecast fails, the plan stays with a Retry button, and a
-  re-plan that fails keeps the previous plan and its heatmap on screen.
+- Mention degraded mode: if the corridor forecast fails, the plan stays with a Retry button. While a
+  new plan loads, the previous one stays on the map, dimmed; if it fails, the previous plan, its
+  heatmap and your camera stay exactly as they were.
 - Optionally show the light basemap toggle and a phone-width window (map on top with both trip ends
   in view, compact timeline, planner as a sheet).
 
 ## 5b. Trips it refuses (about 30 s)
 
 - Plan New York → "London, United Kingdom" typed without picking: "London, England, United Kingdom is
-  outside North America." Mention OSRM would otherwise snap to a road thousands of km away, so any
+  outside North America." Typed "London" alone resolves like the first suggestion: London, Ontario.
+- Dallas → Honolulu: "No drivable road route found between these places. No road connects them (for
+  example, one of them is on an island)." Every OSRM error code is mapped to our own words. Mention OSRM would otherwise snap to a road thousands of km away, so any
   endpoint more than 5 km from a connected road, and ferry-only routes, are refused too.
 - Pick Dallas in both fields: the same-place error appears next to the To field before any request.
 - Austin → San Antonio: three genuinely different roads; detours that zig-zag up a farm road and back
@@ -100,10 +109,14 @@ Open the editor:
 - `domain/scoring.py`: the lexicographic key, with No Travel miles as the pre-criterion;
   `presenters.recommendation_summary` turns it into one sentence.
 - `domain/scenario.py`: the what-if storm, a drifting Gaussian cell overlaid with `max(real, storm)`.
-- `services/weather.py` + `services/http.py`: lattice dedupe, shared cache keys, parallel batches, stale
-  fallback; a per-minute quota 429 becomes a 503 with `retry_after_s` that the browser retries by itself.
-- `domain/corridor.py`: the finest heatmap grid that fits the 250-node budget (see docs/DESIGN.md for
-  the quota arithmetic).
+- `domain/lattice.py`: checkpoints take the forecast of the nearest lattice node; the lattice is 0.1°
+  unless a trip would need more than 280 locations, so even Miami → Seattle stays bounded (≤ ~32 km
+  from a node).
+- `services/weather.py` + `services/http.py`: one cache entry per location serving any window it
+  covers, parallel batches, stale fallback; a per-minute quota 429 becomes a 503 with `retry_after_s`
+  that the browser retries by itself.
+- `domain/corridor.py`: the finest heatmap grid within 220 nodes, aligned with the plan's lattice so it
+  reuses cached forecasts: plan plus heatmap stay under 500 locations, below Open-Meteo's ~600/minute.
 - Frontend: `lib/heatRaster.ts` precomputes bicubic stencils once so each hour is one pass;
   `map/MapView.tsx` creates layers once and updates sources imperatively, with the heat layer, camera
   fit and markers in their own hooks (`useHeatLayer`, `useTripFit`, `useTruckMarkers`); `lib/hourStore.ts`

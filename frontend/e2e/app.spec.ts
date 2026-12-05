@@ -311,6 +311,11 @@ test.describe('trip planning', () => {
     await expect(popup).toContainText('Wind')
     await expect(popup).toContainText('Snow')
     await expect(popup.locator('.level-chip')).toHaveText(/Low|Moderate|High|Severe|No Travel/)
+    // Each ETA is in that place's own zone: Central in Dallas, Mountain in Denver.
+    const etas = selected.locator('.cp-eta')
+    await expect(etas.first()).toHaveText(/ C[SD]T$/)
+    await expect(etas.last()).toHaveText(/ M[SD]T$/)
+    await expect(page.getByTestId('timeline-time')).toHaveAttribute('title', 'Your time zone')
     await page.keyboard.press('Escape')
     await page.locator('.maplibregl-popup-close-button').click()
     await expect(popup).toBeHidden()
@@ -394,6 +399,36 @@ test.describe('trip checks', () => {
     expect(atSea.status()).toBe(422)
     const atSeaBody = (await atSea.json()) as { detail: string }
     expect(atSeaBody.detail).toMatch(/^No drivable road route found/)
+  })
+
+  test("an island destination gets our message, not the routing engine's", async ({ page }) => {
+    await page.goto('/')
+    await pickPlace(page, 'From', 'Dallas', /Dallas.*Texas/)
+    const to = page.getByRole('combobox', { name: 'To' })
+    await to.fill('Honolulu, Hawaii')
+    await to.press('Escape')
+    await page.getByRole('button', { name: 'Plan routes' }).click()
+    const banner = page.locator('.error-banner')
+    await expect(banner).toContainText('No drivable road route found between these places.', {
+      timeout: 60_000,
+    })
+    await expect(banner).toContainText('on an island')
+    await expect(banner).not.toContainText(/Impossible route|NoRoute/)
+  })
+
+  test('typed "London" resolves to London, Ontario; the first suggestion wins', async ({
+    page,
+  }) => {
+    await page.goto('/')
+    await pickPlace(page, 'From', 'Detroit', /Detroit.*Michigan/)
+    const to = page.getByRole('combobox', { name: 'To' })
+    await to.fill('London')
+    await to.press('Escape')
+    const response = page.waitForResponse((r) => r.url().includes('/api/routes/plan'))
+    await page.getByRole('button', { name: 'Plan routes' }).click()
+    const plan = (await (await response).json()) as { request: { destination: { label: string } } }
+    expect(plan.request.destination.label).toMatch(/London.*Ontario/)
+    await expect(page.getByTestId('recommendation-title')).toBeVisible({ timeout: 90_000 })
   })
 
   test('the same place twice is caught before any request', async ({ page }) => {
@@ -669,23 +704,51 @@ test.describe('degraded mode', () => {
     expect(before.lastHeatPixels).toBeGreaterThan(0)
 
     // The next plan fails (as an impossible trip would); nothing of the old one may go missing.
-    await page.route('**/api/routes/plan', (route) =>
-      route.fulfill({
+    await page.route('**/api/routes/plan', async (route) => {
+      await new Promise((r) => setTimeout(r, 1500))
+      await route.fulfill({
         status: 422,
         contentType: 'application/json',
         body: JSON.stringify({
           error: 'no_route',
           detail: 'No drivable road route found between these places.',
         }),
-      }),
-    )
+      })
+    })
     let heatRequests = 0
     page.on('request', (r) => {
       if (r.url().includes('/api/heatmap')) heatRequests++
     })
+    // The driver has panned; a failed re-plan must not snap the view back.
+    await page.waitForTimeout(1200) // the plan's fit animation has finished
+    const map = page.getByTestId('map')
+    const box = await map.boundingBox()
+    const [cx, cy] = [(box?.x ?? 0) + 900, (box?.y ?? 0) + 400]
+    await page.mouse.move(cx, cy)
+    await page.mouse.down()
+    await page.mouse.move(cx - 120, cy - 60, { steps: 6 })
+    await page.mouse.up()
+    const camera = () =>
+      page.evaluate(() => {
+        const m = window.__wtr?.map as {
+          getCenter(): { lng: number; lat: number }
+          getZoom(): number
+        }
+        const c = m.getCenter()
+        return [c.lng.toFixed(4), c.lat.toFixed(4), m.getZoom().toFixed(3)]
+      })
+    const panned = await camera()
+
     await page.getByLabel('Load weight').fill('36000')
     await page.getByRole('button', { name: 'Plan routes' }).click()
+    // While it loads, the last plan stays on the map, dimmed, with a status pill.
+    await expect(page.getByTestId('map-busy')).toBeVisible()
+    await expect(page.locator('.map-area')).toHaveAttribute('data-busy', 'true')
+    expect(await checkpointCount(page)).toBeGreaterThan(0)
     await expect(page.locator('.error-banner')).toContainText('No drivable road route found')
+    await expect(page.getByTestId('map-busy')).toBeHidden()
+    await page.waitForTimeout(1200)
+    expect(await camera()).toEqual(panned)
     await expect(page.getByTestId('previous-plan-note')).toBeVisible()
 
     await expect(page.locator('[data-testid^="route-card-"]')).toHaveCount(3)

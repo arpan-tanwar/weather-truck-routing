@@ -136,8 +136,8 @@ export interface PlanResponse {
   /** Present only in what-if mode: the weather in this plan is partly simulated. */
   scenario: Scenario | null
   warnings: string[]
-  /** Diagnostics: forecast locations used, and how many were served stale. */
-  stats: { weather_points: number; stale_points: number }
+  /** Diagnostics: forecast locations used, how many were served stale, server time. */
+  stats: { weather_points: number; stale_points: number; elapsed_ms: number }
 }
 
 export interface HeatmapResponse {

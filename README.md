@@ -28,7 +28,8 @@ make dev       # Django on :8000 and Vite on :5173 (Vite proxies /api)
 ```
 
 Open http://127.0.0.1:5173, press **Try Dallas to Denver**, then **Plan routes**. Calm day? Open
-**What-if: simulate a storm** to watch the rules move the recommendation (clearly labelled as simulated).
+**Trip options** and pick a what-if storm to watch the rules move the recommendation (clearly labelled
+as simulated).
 
 Without `make`: `cd backend && uv sync && DJANGO_DEBUG=1 uv run python manage.py runserver 127.0.0.1:8000`
 and `cd frontend && npm ci && npm run dev`. Single-service production mode (Django serves the built
@@ -45,11 +46,11 @@ Every rule of the brief lives in one place, as plain Python with no Django or HT
 | Three route options | `domain/routes.py`, `planner.build_route_options` | OSRM alternatives, topped up with via-point detours; near-copies (≥ 90 % shared) and detours that double back are rejected, and the app says so when fewer than three distinct routes exist |
 | Truck timing | `domain/truck.py` | 65 mph cap; simplified hours of service (30-min break after 8 h of driving, 10-h rest after 11 h), on by default |
 | Checkpoints every 10 / 25 / 50 mi with ETAs | `domain/sampling.py` | By cumulative distance along the full geometry; ETA from OSRM's per-segment durations plus stops; all three intervals in one response, so the toggle is instant |
-| Weather at the ETA | `domain/forecast.py`, `services/weather.py` | Wind from the hour nearest the ETA; rain and snow from the hourly total that contains it; the popup names both hours |
+| Weather at the ETA | `domain/forecast.py`, `domain/lattice.py`, `services/weather.py` | Wind from the hour nearest the ETA; rain and snow from the hourly total that contains it; fetched at the nearest node of a lattice that is 0.1° unless the trip would need over 280 locations |
 | Wind / rain / snow levels | `domain/risk.py` | Wind 25 / 35 / 45 / 55 mph; rain 0.10 / 0.25 / 0.50 / > 1.00 in/hr; snow 0.5 / 1.0 / 2.0 / > 3.0 in/hr; shared endpoints go to the higher level |
 | Load rules | `domain/risk.py` | Wind ≥ 55 → No Travel for any load; 45–54 mph and > 30,000 lb → No Travel; 35–44 mph and > 40,000 lb → Severe; only ever escalate |
 | Recommendation | `domain/scoring.py`, `presenters.py` | Lexicographic: No Travel miles, Severe miles, High miles, average risk, travel time; the summary names the deciding values |
-| Corridor heatmap 0–48 h | `domain/corridor.py`, `frontend/src/lib/heatRaster.ts` | Finest grid within 250 nodes, 49 hourly frames sent once, bicubic raster re-coloured per hour with no network |
+| Corridor heatmap 0–48 h | `domain/corridor.py`, `frontend/src/lib/heatRaster.ts` | Finest grid within 220 nodes, aligned with the plan's lattice; 49 hourly frames sent once; bicubic raster re-coloured per hour with no network; one flat colour per level on the Risk layer |
 
 The boundary choices (what 34.5 mph or exactly 1.00 in/hr means), the timing model, the grid sizes and
 the quota arithmetic are explained in **[docs/DESIGN.md](docs/DESIGN.md)**. The HTTP contract is in
@@ -60,24 +61,36 @@ the quota arithmetic are explained in **[docs/DESIGN.md](docs/DESIGN.md)**. The 
 - **A recommendation you can check**: route cards with miles per level, average risk, travel time
   (driving plus rest stops) and arrival; a sentence per competitor saying why it lost ("Fewer High
   miles than Route A: 0.0 mi vs 25.0 mi").
-- **The map**: three selectable routes, risk-coloured checkpoints with popups (ETA, wind, gusts, rain,
-  snow, temperature, and what set the level), hours-of-service stops, trip ends drawn beneath the
-  city labels.
-- **The timeline**: a 0–48 h slider with play/pause, a heatmap metric switch (risk, wind, rain, snow),
-  a per-hour risk ribbon and a truck marker showing where the selected route's truck is each hour.
-- **Honest failure**: impossible trips are refused with a reason (New York → London, a point at sea,
-  ferry-only routes, the same place twice); if the heatmap fails the plan stays with a Retry button
-  (and retries by itself when Open-Meteo says "in a minute"); a failed re-plan keeps the previous plan
-  and its heatmap on screen.
-- **Phones**: map on top with both trip ends in view, compact timeline, the recommendation scrolled
-  into view when it arrives, 44 px touch targets, AA contrast in light and dark.
+- **The map**: three selectable routes, risk-coloured checkpoints with popups (ETA in that place's own
+  time zone, wind, gusts, rain, snow, temperature, and what set the level), hours-of-service stops, trip
+  ends drawn beneath the city labels.
+- **The timeline**: a 0–48 h slider in your time zone with play/pause, a heatmap metric switch (risk,
+  wind, rain, snow), a per-hour risk ribbon and a truck marker that follows the road to where the
+  selected route's truck is each hour.
+- **Honest failure**: impossible trips are refused with a reason in our own words (New York → London,
+  Dallas → Honolulu, a point at sea, ferry-only routes, the same place twice); if the heatmap fails the
+  plan stays with a Retry button (and retries by itself when Open-Meteo says "in a minute"); while a
+  re-plan loads the previous plan stays on the map, dimmed, and if it fails nothing moves.
+- **A calm default**: the form is places, departure and load. Extras live in a folded **Trip options**
+  box whose summary always says what is on:
+  - *Hours of service* (on): a solo driver's 30-min break after 8 h and 10-h rest after 11 h push later
+    ETAs, so the weather is checked when the truck really gets there.
+  - *What-if storm* (off): overlays a synthetic windstorm, downpour or blizzard on the real forecast to
+    show the rules at work; results are marked simulated.
+  - *Via routes* are automatic: when OSRM returns fewer than three distinct routes, detours through via
+    points fill in, and the app says when fewer than three genuinely different roads exist.
+  - *Quota handling* is invisible until needed: bounded weather locations per trip, a shared cache, and
+    an automatic heatmap retry when Open-Meteo's per-minute limit is hit.
+- **Keyboard and phones**: the form comes before the map in tab order, with a skip link to the results;
+  on phones the map is on top with both trip ends in view, a compact timeline, the recommendation
+  scrolled into view when it arrives, 44 px touch targets, AA contrast in light and dark.
 
 ## Testing
 
 ```bash
-make test        # backend pytest (340) + frontend Vitest (114), no network
+make test        # backend pytest (383) + frontend Vitest (130), no network
 make lint        # ruff, ESLint, Prettier, strict TypeScript
-make e2e         # Playwright against the real local stack (18 tests; starts Django and Vite)
+make e2e         # Playwright against the real local stack (20 tests; starts Django and Vite)
 make test-live   # backend checks against the real OSRM / Open-Meteo / Photon
 ```
 
@@ -142,11 +155,12 @@ fallback to `index.html`), and add the frontend origin to the API's `CORS_ALLOWE
   not modelled, and hours of service are a simplified one-driver model.
 - Trips are limited to North America and to road-only routes.
 - "Wind" means sustained 10 m wind; gusts are shown for context only.
-- The heatmap is a regional overview (nodes ~6 km apart on short trips, ~33 km on Dallas → Denver,
-  ~67 km coast to coast); route risk always comes from each checkpoint's own forecast.
-- On Open-Meteo's free tier a cold coast-to-coast plan uses the whole per-minute quota, so its heatmap
-  arrives on the automatic retry about a minute later. More in
-  [docs/DESIGN.md](docs/DESIGN.md#assumptions-and-limitations).
+- The heatmap is a regional overview (nodes ~10 km apart on short trips, ~44 km on Dallas → Denver,
+  ~70 km coast to coast); route risk always comes from each checkpoint's own forecast.
+- To stay inside Open-Meteo's free per-minute quota, a trip's weather comes from at most 280 lattice
+  nodes and its heatmap from at most 220 more: checkpoints are ≤ ~7 km from their node on most trips,
+  up to ~30 km coast to coast (an API key keeps 0.1°). More in
+  [docs/DESIGN.md](docs/DESIGN.md#weather-quota-and-failure-handling).
 
 ## Project layout
 

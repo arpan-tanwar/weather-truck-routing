@@ -62,7 +62,7 @@ def longest_line_km(lines: Sequence[Sequence[LonLat]]) -> float:
 
 def point_budget(longest_km: float, base_points: int) -> int:
     """Grid nodes allowed for a corridor: the base up to ``BUDGET_BASE_KM``, then
-    growing with length to ``MAX_BUDGET_SCALE`` × base (250 → 400 by ~2,400 km)."""
+    growing with length to ``MAX_BUDGET_SCALE`` × base (220 → 352 by ~2,400 km)."""
     scale = min(MAX_BUDGET_SCALE, max(1.0, longest_km / BUDGET_BASE_KM))
     return round(base_points * scale)
 

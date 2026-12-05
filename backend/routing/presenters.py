@@ -258,7 +258,7 @@ def plan_json(plan: TripPlan) -> dict[str, Any]:
 
 
 def heatmap_json(heatmap: Heatmap) -> dict[str, Any]:
-    """Columnar arrays ([hour][point]) keep 49 h × ~250 nodes compact."""
+    """Columnar arrays ([hour][point]) keep 49 h × ~220 nodes compact."""
     return {
         "points": _line(heatmap.grid.points),
         "grid": {"lon_step": heatmap.grid.lon_step_deg, "lat_step": heatmap.grid.lat_step_deg},
