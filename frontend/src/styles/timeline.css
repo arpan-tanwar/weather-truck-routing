@@ -1,0 +1,292 @@
+/* Forecast timeline: play, readout, layer switch, risk ribbon and hour slider.
+   On phones it is a compact two-row bar with the layer controls behind a button. */
+
+.timeline {
+  position: absolute;
+  z-index: 1;
+  left: calc(var(--panel-w) + var(--gap) * 2);
+  right: var(--gap);
+  bottom: calc(var(--gap) + 18px);
+  padding: 12px 16px 10px;
+  border-radius: var(--radius-lg);
+  background: var(--map-overlay);
+  backdrop-filter: blur(12px) saturate(1.2);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+}
+
+.timeline-top {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.play-button {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  border: 0;
+  background: var(--text);
+  color: var(--panel-solid);
+  flex: none;
+  transition: transform 0.1s;
+}
+
+.play-button:active {
+  transform: scale(0.94);
+}
+
+.timeline-readout {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.readout-time {
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 1.3rem;
+  white-space: nowrap;
+}
+
+.readout-offset {
+  font-family: var(--font-display);
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.readout-status {
+  color: var(--text-muted);
+  font-size: 0.86rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.timeline-controls {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+/* Only phones fold the layer controls away (see the max-width: 899px block). */
+.timeline-more {
+  display: none;
+}
+
+.scrubber {
+  position: relative;
+  margin-top: 12px;
+  padding-bottom: 16px;
+}
+
+/* The memorable element: risk at the truck's position for every hour. */
+.ribbon {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 7px;
+  height: 14px;
+  display: grid;
+  grid-template-columns: repeat(49, 1fr);
+  gap: 2px;
+  pointer-events: none;
+}
+
+.ribbon-cell {
+  border-radius: 3px;
+  background: var(--chip, var(--line));
+}
+
+.ribbon-cell[data-level='none'] {
+  background: var(--line);
+}
+
+.ribbon-cell[data-level='low'] {
+  opacity: 0.75;
+}
+
+/* Hours-of-service break or rest: the truck is parked, not exposed on the road. */
+.ribbon-cell[data-level='rest'] {
+  background: repeating-linear-gradient(135deg, var(--line-strong) 0 2px, transparent 2px 4px);
+}
+
+.ribbon-cell[data-arrival] {
+  box-shadow: inset -3px 0 0 var(--text);
+}
+
+.hour-slider {
+  position: relative;
+  width: 100%;
+  height: 28px;
+  margin: 0;
+  background: transparent;
+  appearance: none;
+  -webkit-appearance: none;
+  cursor: pointer;
+}
+
+.hour-slider::-webkit-slider-runnable-track {
+  height: 28px;
+  background: transparent;
+}
+
+.hour-slider::-moz-range-track {
+  height: 28px;
+  background: transparent;
+}
+
+.hour-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 6px;
+  height: 28px;
+  border-radius: 3px;
+  background: var(--text);
+  box-shadow:
+    0 0 0 3px var(--panel-solid),
+    0 2px 8px rgb(0 0 0 / 0.4);
+}
+
+.hour-slider::-moz-range-thumb {
+  width: 6px;
+  height: 28px;
+  border: 0;
+  border-radius: 3px;
+  background: var(--text);
+  box-shadow:
+    0 0 0 3px var(--panel-solid),
+    0 2px 8px rgb(0 0 0 / 0.4);
+}
+
+.hour-slider:focus-visible {
+  outline: none;
+}
+
+.hour-slider:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 3px var(--accent);
+}
+
+.scale {
+  position: absolute;
+  left: 3px;
+  right: 3px;
+  bottom: 0;
+  height: 14px;
+  font-size: 0.72rem;
+  color: var(--text-faint);
+}
+
+.scale span {
+  position: absolute;
+  translate: -50% 0;
+  white-space: nowrap;
+}
+
+.scale span:first-child {
+  translate: 0 0;
+}
+
+.scale span:last-child {
+  translate: -100% 0;
+}
+
+.timeline-note {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  margin-top: 4px;
+}
+
+.timeline-note-error {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  color: var(--text);
+}
+
+.timeline-note-error::before {
+  content: '';
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--risk-high);
+  translate: 0 -1px;
+}
+
+@media (max-width: 1100px) {
+  .timeline-top {
+    gap: 10px;
+  }
+}
+
+/* Compact: one row (play, time, Layers) over the scrubber; ~90 px tall. */
+@media (max-width: 899px) {
+  .timeline {
+    left: 8px;
+    right: 8px;
+    bottom: 22px;
+    padding: 8px 10px 4px;
+  }
+
+  .timeline-top {
+    flex-wrap: nowrap;
+    gap: 8px;
+  }
+
+  .play-button {
+    width: 32px;
+    height: 32px;
+  }
+
+  .readout-time {
+    font-size: 1.05rem;
+  }
+
+  .timeline-more {
+    display: inline-flex;
+    margin-left: auto;
+    padding: 5px 10px;
+    border: 1px solid var(--line-strong);
+    border-radius: 999px;
+    background: transparent;
+    color: var(--text);
+    font-size: 0.8rem;
+    font-weight: 600;
+  }
+
+  .timeline-more[aria-expanded='true'] {
+    background: var(--text);
+    color: var(--panel-solid);
+  }
+
+  .timeline[data-expanded='false'] .timeline-controls {
+    display: none;
+  }
+
+  .timeline[data-expanded='true'] .timeline-top {
+    flex-wrap: wrap;
+  }
+
+  .timeline-controls {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .scrubber {
+    margin-top: 6px;
+    padding-bottom: 12px;
+  }
+
+  .scale {
+    font-size: 0.66rem;
+  }
+
+  .readout-status {
+    display: none;
+  }
+}

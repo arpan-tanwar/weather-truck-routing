@@ -1,0 +1,124 @@
+/* Map legend: checkpoint level glyphs and the heatmap colour scale.
+   Top right on wide screens, top left over the map on phones. */
+
+.legend {
+  position: absolute;
+  top: var(--gap);
+  right: 58px;
+  z-index: 1;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--map-overlay);
+  backdrop-filter: blur(10px);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+  font-size: 0.8rem;
+}
+
+.legend-levels {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  gap: 12px;
+}
+
+.legend-levels li {
+  display: grid;
+  grid-template-columns: auto auto;
+  column-gap: 5px;
+  align-items: center;
+}
+
+.legend-swatch {
+  color: var(--chip);
+  font-size: 1rem;
+  line-height: 1;
+}
+
+.legend-label {
+  font-weight: 600;
+}
+
+.legend-note {
+  margin-top: 6px;
+  color: var(--text-muted);
+  font-size: 0.76rem;
+}
+
+.heat-scale {
+  margin: 8px 0 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.heat-scale .legend-note {
+  margin: 0 0 5px;
+}
+
+.heat-bar {
+  height: 10px;
+  border-radius: 3px;
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.heat-ticks {
+  position: relative;
+  height: 15px;
+  margin: 3px 0 0;
+  padding: 0;
+  list-style: none;
+  color: var(--text-faint);
+  font-size: 0.7rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.heat-ticks li {
+  position: absolute;
+  top: 0;
+  translate: -50% 0;
+  white-space: nowrap;
+}
+
+.heat-ticks li:first-child {
+  translate: 0 0;
+}
+
+.heat-ticks-bands li,
+.heat-ticks-bands li:first-child {
+  translate: -50% 0;
+  color: var(--text-muted);
+}
+
+@media (max-width: 899px) {
+  .legend {
+    top: 8px;
+    left: 8px;
+    right: auto;
+    padding: 6px 8px;
+  }
+
+  .legend-levels {
+    gap: 8px;
+  }
+
+  .legend-note {
+    display: none;
+  }
+
+  .heat-scale {
+    margin-top: 6px;
+    padding-top: 6px;
+  }
+
+  .legend-label {
+    font-size: 0.72rem;
+  }
+}
+
+@media (max-width: 420px) {
+  .legend-label,
+  .heat-ticks-bands {
+    display: none;
+  }
+}

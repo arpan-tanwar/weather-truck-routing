@@ -1,0 +1,345 @@
+/* Results: interval switch, recommendation, route cards, checkpoint list, level chips.
+   Risk colours come from the --risk-* tokens via --chip. */
+
+.results {
+  display: grid;
+  gap: 14px;
+  padding-top: 16px;
+}
+
+.interval-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.interval-row .field-label {
+  margin: 0;
+}
+
+.recommendation {
+  position: relative;
+  padding: 16px 16px 14px 20px;
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--route-color) 10%, var(--raised));
+  overflow: hidden;
+}
+
+.recommendation::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 5px;
+  background: var(--route-color);
+}
+
+.recommendation[data-blocked='true'] {
+  background: color-mix(in srgb, var(--risk-no-travel) 16%, var(--raised));
+}
+
+.recommendation[data-blocked='true']::before {
+  background: var(--risk-no-travel);
+}
+
+.rec-title {
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 1.7rem;
+  line-height: 1.1;
+  letter-spacing: 0.005em;
+}
+
+.rec-sub {
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.rec-summary {
+  margin-top: 8px;
+  font-size: 0.92rem;
+  font-weight: 500;
+}
+
+.rec-reasons {
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 4px;
+  font-size: 0.9rem;
+}
+
+.rec-reasons li {
+  padding-left: 18px;
+  position: relative;
+}
+
+.rec-reasons li::before {
+  content: '';
+  position: absolute;
+  left: 2px;
+  top: 0.62em;
+  width: 8px;
+  height: 2px;
+  background: var(--route-color);
+}
+
+.route-list {
+  display: grid;
+  gap: 10px;
+}
+
+.route-card {
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--raised) 70%, transparent);
+  padding: 4px 14px 14px;
+  transition:
+    border-color 0.2s,
+    background 0.2s;
+}
+
+.route-card:hover {
+  border-color: var(--line-strong);
+}
+
+.route-card[data-selected='true'] {
+  border-color: color-mix(in srgb, var(--route-color) 70%, transparent);
+  background: var(--raised);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--route-color) 35%, transparent);
+}
+
+.route-card-main {
+  width: 100%;
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0 8px;
+  border: 0;
+  background: none;
+  text-align: left;
+}
+
+.route-badge {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  background: var(--route-color);
+  color: #04232b;
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 1.15rem;
+}
+
+.route-heading {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.route-title {
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: 1.08rem;
+  line-height: 1.2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.route-flags {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.flag {
+  font-size: 0.74rem;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  color: var(--text-muted);
+}
+
+.flag-recommended {
+  border-color: transparent;
+  background: var(--route-color);
+  color: #04232b;
+}
+
+.flag-blocked {
+  border-color: transparent;
+  background: var(--risk-no-travel);
+  color: #fff;
+}
+
+.route-rank {
+  font-family: var(--font-display);
+  color: var(--text-faint);
+  font-weight: 600;
+}
+
+.route-stats,
+.route-risk {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.route-risk {
+  grid-template-columns: repeat(auto-fit, minmax(70px, 1fr));
+  margin-top: 8px;
+}
+
+.route-stats div,
+.route-risk div {
+  display: grid;
+}
+
+.route-stats dt,
+.route-risk dt {
+  font-size: 0.76rem;
+  color: var(--text-faint);
+}
+
+.route-stats dd,
+.route-risk dd {
+  margin: 0;
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: 1.02rem;
+}
+
+.route-risk dd {
+  font-size: 0.94rem;
+}
+
+.route-risk div[data-level='severe'] dt {
+  color: var(--risk-severe);
+}
+
+.route-risk div[data-level='high'] dt {
+  color: var(--risk-high);
+}
+
+.route-risk div[data-level='no_travel'] dt {
+  color: var(--risk-no-travel);
+}
+
+.risk-bar {
+  display: flex;
+  height: 8px;
+  margin-top: 12px;
+  border-radius: 999px;
+  overflow: hidden;
+  gap: 2px;
+  background: var(--line);
+}
+
+.risk-bar-seg {
+  min-width: 3px;
+  transition: flex-grow 0.35s var(--ease-out);
+}
+
+.route-checkpoints {
+  margin-top: 10px;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+
+.checkpoint-list {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  max-height: 300px;
+  overflow-y: auto;
+}
+
+.checkpoint-row {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 52px 92px auto 1fr;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 4px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  text-align: left;
+  font-size: 0.84rem;
+}
+
+.checkpoint-row:hover {
+  background: var(--raised-hover);
+}
+
+.cp-mile {
+  font-weight: 600;
+}
+
+.cp-eta,
+.cp-weather {
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.level-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 8px 1px 6px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  background: color-mix(in srgb, var(--chip) 20%, transparent);
+  color: var(--text);
+  border: 1px solid color-mix(in srgb, var(--chip) 60%, transparent);
+  --chip: var(--risk-unknown);
+}
+
+.level-glyph {
+  color: var(--chip);
+  font-size: 0.95em;
+}
+
+[data-level='low'] {
+  --chip: var(--risk-low);
+}
+[data-level='moderate'] {
+  --chip: var(--risk-moderate);
+}
+[data-level='high'] {
+  --chip: var(--risk-high);
+}
+[data-level='severe'] {
+  --chip: var(--risk-severe);
+}
+[data-level='no_travel'] {
+  --chip: var(--risk-no-travel);
+}
+
+.checkpoint-zone {
+  margin: 6px 0 4px;
+  color: var(--text-faint);
+  font-size: 0.76rem;
+}
+
+.route-stops-note {
+  margin: -4px 0 8px;
+  color: var(--text-muted);
+  font-size: 0.8rem;
+}
+
+@media (max-width: 420px) {
+  .route-stats dd {
+    font-size: 0.94rem;
+  }
+}
