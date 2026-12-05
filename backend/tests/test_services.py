@@ -483,3 +483,53 @@ class TestGeocoding:
         geocoding.search("Dallas")
         geocoding.search("  dallas ")
         assert route.call_count == 1
+
+
+LONDON_UK = {
+    "geometry": {"coordinates": [-0.13, 51.51]},
+    "properties": {"name": "London", "state": "England", "country": "United Kingdom"},
+}
+KINGDOM_HALL_OK = {
+    "geometry": {"coordinates": [-97.97, 35.53]},
+    "properties": {"name": "Kingdom Hall", "state": "Oklahoma", "country": "United States"},
+}
+
+
+def _photon_by_area(request: httpx.Request) -> httpx.Response:
+    """World search finds the UK city; the North America search only a text near-miss."""
+    feature = KINGDOM_HALL_OK if "bbox" in request.url.params else LONDON_UK
+    return httpx.Response(200, json={"features": [feature]})
+
+
+class TestResolve:
+    @respx.mock
+    def test_typed_place_abroad_is_rejected_not_swapped_for_a_local_near_miss(self) -> None:
+        respx.get(f"{PHOTON}/api/").mock(side_effect=_photon_by_area)
+        with pytest.raises(geocoding.OutsideNorthAmerica) as info:
+            geocoding.resolve("London, United Kingdom")
+        assert info.value.place["label"] == "London, England, United Kingdom"
+
+    @respx.mock
+    def test_typed_place_in_north_america_uses_the_world_match(self) -> None:
+        respx.get(f"{PHOTON}/api/").mock(return_value=httpx.Response(200, json=PHOTON_BODY))
+        place = geocoding.resolve("Dallas")
+        assert place is not None
+        assert place["label"] == "Dallas, Texas, United States"
+
+    @respx.mock
+    def test_falls_back_to_the_north_america_search_when_photon_is_down(self) -> None:
+        respx.get(f"{PHOTON}/api/").mock(return_value=httpx.Response(503))
+        respx.get(f"{NOMINATIM}/search").mock(
+            return_value=httpx.Response(
+                200,
+                json=[{"display_name": "Denver, Colorado", "lat": "39.74", "lon": "-104.99"}],
+            )
+        )
+        place = geocoding.resolve("Denver")
+        assert place is not None
+        assert place["lat"] == 39.74
+
+    @respx.mock
+    def test_nothing_found(self) -> None:
+        respx.get(f"{PHOTON}/api/").mock(return_value=httpx.Response(200, json={"features": []}))
+        assert geocoding.resolve("Nowhereville") is None

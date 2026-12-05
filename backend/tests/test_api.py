@@ -232,6 +232,31 @@ class TestPlan:
         assert res.status_code == 400
         assert "destination" in res.json()
 
+    def test_typed_place_outside_north_america(
+        self, api: Client, departure: datetime, mocked: Any
+    ) -> None:
+        mocked.get(f"{PHOTON}/api/").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "features": [
+                        {
+                            "geometry": {"coordinates": [-0.13, 51.51]},
+                            "properties": {"name": "London", "country": "United Kingdom"},
+                        }
+                    ]
+                },
+            )
+        )
+        res = post(api, PLAN, body(departure, destination="London, United Kingdom"))
+        assert res.status_code == 400
+        assert res.json() == {
+            "destination": [
+                "London, United Kingdom is outside North America. "
+                "Trips must start and end in the US, Canada or Mexico."
+            ]
+        }
+
     def test_no_route(self, api: Client, departure: datetime) -> None:
         with respx.mock:
             respx.get(url__startswith=OSRM).mock(

@@ -83,10 +83,16 @@ class PlaceError(Exception):
 def _resolve_location(value: dict[str, Any], field: str) -> planner.Location:
     if "query" not in value:
         return planner.Location(lon=value["lon"], lat=value["lat"], label=value.get("label", ""))
-    matches = geocoding.search(value["query"], limit=1)
-    if not matches:
+    try:
+        best = geocoding.resolve(value["query"])
+    except geocoding.OutsideNorthAmerica as exc:
+        raise PlaceError(
+            field,
+            f"{exc.place['label']} is outside North America. "
+            "Trips must start and end in the US, Canada or Mexico.",
+        ) from exc
+    if best is None:
         raise PlaceError(field, "No place found with that name in North America.")
-    best = matches[0]
     return planner.Location(lon=best["lon"], lat=best["lat"], label=best["label"])
 
 

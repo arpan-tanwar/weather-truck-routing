@@ -112,3 +112,50 @@ def search(query: str, limit: int = 6) -> list[Place]:
         return _dedupe([p for p in places if in_north_america(p["lon"], p["lat"])], limit)
 
     return cached(key, GEOCODE_CACHE_TTL_S, load)
+
+
+class OutsideNorthAmerica(Exception):
+    """Typed text whose best match worldwide is not in North America."""
+
+    def __init__(self, query: str, place: Place) -> None:
+        super().__init__(f"{query!r} matches {place['label']}")
+        self.query = query
+        self.place = place
+
+
+def _world_best(query: str) -> Place | None:
+    """Photon's top match with no area limit, or None if Photon is unavailable."""
+    key = cache_key("geocode-world", [query.lower()])
+
+    def load() -> Place | None:
+        data = get_json(
+            "Photon",
+            f"{settings.PHOTON_BASE_URL.rstrip('/')}/api/",
+            {"q": query, "limit": 1, "lang": "en"},
+            retries=1,
+        )
+        places = [p for f in data.get("features", []) if (p := _photon_place(f))]
+        return places[0] if places else None
+
+    try:
+        return cached(key, GEOCODE_CACHE_TTL_S, load)
+    except ExternalServiceError:
+        return None
+
+
+def resolve(query: str) -> Place | None:
+    """The place a typed (not picked) name means, or None if nothing matches.
+
+    The text is first matched worldwide: when its best match is elsewhere
+    ("London, United Kingdom") the trip is impossible, and taking the closest
+    North American text match instead would silently route somewhere else
+    entirely (a "Kingdom Hall" in Oklahoma). Raises OutsideNorthAmerica then.
+    """
+    query = " ".join(query.split())
+    best = _world_best(query)
+    if best is not None and not in_north_america(best["lon"], best["lat"]):
+        raise OutsideNorthAmerica(query, best)
+    if best is not None:
+        return best
+    matches = search(query, limit=1)
+    return matches[0] if matches else None
