@@ -15,6 +15,7 @@ from datetime import UTC, date, datetime, timedelta
 from .domain.corridor import CorridorGrid, build_corridor_grid, longest_line_km, point_budget
 from .domain.forecast import ForecastSample, HourlyForecast, sample_at
 from .domain.geo import LonLat, simplify
+from .domain.lattice import FINE, Lattice, choose_lattice
 from .domain.naming import distinct_names
 from .domain.risk import Assessment, assess
 from .domain.routes import RouteCandidate, clean_via, select_distinct, via_points
@@ -29,12 +30,20 @@ logger = logging.getLogger(__name__)
 
 ROUTE_IDS = ("A", "B", "C")
 WANTED_ROUTES = 3
-FORECAST_HORIZON_DAYS = 15  # Open-Meteo serves today + 15 days (16 days total).
+# Open-Meteo serves today + 15 days. Request dates are the location's *local*
+# dates (``timezone=auto``), up to a day behind UTC in North America, so the last
+# requested date stays one day inside that.
+FORECAST_HORIZON_DAYS = 14
 HEATMAP_HOURS = 48
-# Every forecast request covers at least this many UTC days from the departure
-# date, so the plan (checkpoints) and the 48 h heatmap ask for the *same* window
-# and share cache entries for any node they have in common.
-MIN_WINDOW_DAYS = 3
+# Every request starts the day before the departure's UTC date (local dates lag
+# UTC) and spans at least this many days, which covers the 48 h heatmap. A
+# location's cached forecast serves any window it covers, so the heatmap reuses
+# what the plan fetched, also for trips longer than this.
+MIN_WINDOW_DAYS = 4
+# Free tier: the most weather locations a plan may use (see domain.lattice). With
+# the heatmap's ``HEATMAP_MAX_POINTS`` this keeps a cold plan + heatmap within
+# ~500 of Open-Meteo's ~600 locations per minute, however long the trip.
+PLAN_MAX_LOCATIONS = 280
 
 
 @dataclass(frozen=True)
@@ -103,6 +112,7 @@ class AssessedCheckpoint:
     checkpoint: Checkpoint
     sample: ForecastSample | None
     assessment: Assessment | None
+    timezone: str | None = None  # IANA zone of the checkpoint's weather location
 
 
 @dataclass(frozen=True)
@@ -126,8 +136,13 @@ class TripPlan:
     analyses: list[IntervalAnalysis]
     warnings: list[str]
     weather_points: int
+    lattice: Lattice = FINE
     storm: Storm | None = None
     stale_points: int = 0
+
+    @property
+    def mid_lat(self) -> float:
+        return (self.request.origin.lat + self.request.destination.lat) / 2
 
 
 # --------------------------------------------------------------------------- routes
@@ -207,13 +222,13 @@ def _floor_hour(t: datetime) -> datetime:
 
 
 def forecast_date_range(start: datetime, end: datetime, today: date) -> tuple[date, date] | None:
-    """UTC date range to request, clipped to the forecast horizon (``None`` if fully beyond).
+    """Local dates to request for UTC times ``start``–``end`` (``None`` if beyond the horizon).
 
-    The range starts on the departure date and spans at least ``MIN_WINDOW_DAYS``,
-    so requests for the same departure day share one cache key per location.
+    Starts the day before ``start``'s UTC date, since local dates in North
+    America lag UTC by 3–10 hours, and spans at least ``MIN_WINDOW_DAYS``.
     """
     last = today + timedelta(days=FORECAST_HORIZON_DAYS)
-    first = max(start.astimezone(UTC).date(), today)
+    first = max(start.astimezone(UTC).date(), today) - timedelta(days=1)
     stop = min(max(end.astimezone(UTC).date(), first + timedelta(MIN_WINDOW_DAYS - 1)), last)
     return (first, stop) if first <= stop else None
 
@@ -286,14 +301,16 @@ def analyse_route(
     checkpoints: Sequence[Checkpoint],
     load_lb: float,
     forecasts: dict[LonLat, HourlyForecast],
+    lattice: Lattice = FINE,
 ) -> RouteAnalysis:
     candidate = route.candidate
     assessed: list[AssessedCheckpoint] = []
     for cp in checkpoints:
-        forecast = forecasts.get(weather.snap(cp.position))
+        forecast = forecasts.get(lattice.snap(cp.position))
         sample = sample_at(forecast, cp.eta) if forecast else None
         assessment = assess(sample.conditions, load_lb) if sample else None
-        assessed.append(AssessedCheckpoint(cp, sample, assessment))
+        timezone = forecast.timezone if forecast else None
+        assessed.append(AssessedCheckpoint(cp, sample, assessment, timezone))
     score = score_route(
         route.id,
         [
@@ -306,7 +323,17 @@ def analyse_route(
     return RouteAnalysis(route=route, checkpoints=assessed, score=score)
 
 
-def plan_trip(request: TripRequest, now: datetime | None = None) -> TripPlan:
+def plan_trip(
+    request: TripRequest,
+    now: datetime | None = None,
+    max_locations: int | None = PLAN_MAX_LOCATIONS,
+) -> TripPlan:
+    """Routes, checkpoints, weather at each ETA, risk and the recommendation.
+
+    Weather is fetched on the finest lattice that needs at most ``max_locations``
+    locations for every checkpoint of every route and interval (``None``: no
+    limit, a keyed Open-Meteo plan; always 0.1°).
+    """
     now = now or datetime.now(UTC)
     routes = build_route_options(request.origin.lonlat, request.destination.lonlat)
     if not routes:
@@ -334,7 +361,8 @@ def plan_trip(request: TripRequest, now: datetime | None = None) -> TripPlan:
         for interval in request.intervals
     }
     all_checkpoints = [cp for cps in sampled.values() for cp in cps]
-    points = sorted({weather.snap(cp.position) for cp in all_checkpoints})
+    lattice = choose_lattice((cp.position for cp in all_checkpoints), max_locations)
+    points = sorted({lattice.snap(cp.position) for cp in all_checkpoints})
     last_eta = max(cp.eta for cp in all_checkpoints)
     fetched = _fetch_window(
         points, _floor_hour(request.departure), last_eta + timedelta(hours=1), now
@@ -351,7 +379,7 @@ def plan_trip(request: TripRequest, now: datetime | None = None) -> TripPlan:
     analyses: list[IntervalAnalysis] = []
     for interval in request.intervals:
         route_analyses = [
-            analyse_route(route, sampled[(route.id, interval)], request.load_lb, forecasts)
+            analyse_route(route, sampled[(route.id, interval)], request.load_lb, forecasts, lattice)
             for route in routes
         ]
         analyses.append(
@@ -366,7 +394,7 @@ def plan_trip(request: TripRequest, now: datetime | None = None) -> TripPlan:
     if unknown > 0:
         warnings.append(
             f"Forecast data is unavailable for up to {unknown:.0f} mi of the trip "
-            "(beyond the ~16-day forecast horizon); those miles are marked Unknown."
+            "(beyond the ~15-day forecast horizon); those miles are marked Unknown."
         )
     return TripPlan(
         request=request,
@@ -374,6 +402,7 @@ def plan_trip(request: TripRequest, now: datetime | None = None) -> TripPlan:
         analyses=analyses,
         warnings=warnings,
         weather_points=len(points),
+        lattice=lattice,
         storm=storm,
         stale_points=fetched.stale_points,
     )
@@ -413,19 +442,22 @@ def build_heatmap(
     now: datetime | None = None,
     hours: int = HEATMAP_HOURS,
     storm: Storm | None = None,
-    max_points: int = 250,
+    max_points: int = 220,
     scale_with_length: bool = False,
+    lattice: Lattice = FINE,
 ) -> Heatmap:
     """The 0–48 h corridor forecast on at most ``max_points`` grid nodes.
 
-    With ``scale_with_length`` (a keyed Open-Meteo plan, no small per-minute quota)
+    The grid is aligned with the plan's weather ``lattice``, so nodes near the
+    routes reuse the forecasts the plan already fetched. With
+    ``scale_with_length`` (a keyed Open-Meteo plan, no small per-minute quota)
     corridors longer than 1,500 km get proportionally more nodes, see
-    ``corridor.point_budget``. On the free tier a coast-to-coast plan already uses
-    most of the per-minute quota, so the budget stays fixed there.
+    ``corridor.point_budget``. On the free tier the budget stays fixed so plan
+    and heatmap together stay within the per-minute quota.
     """
     now = now or datetime.now(UTC)
     budget = point_budget(longest_line_km(lines), max_points) if scale_with_length else max_points
-    grid = build_corridor_grid(lines, max_points=budget)
+    grid = build_corridor_grid(lines, max_points=budget, lattice=lattice)
     base = _floor_hour(departure)
     times = [base + timedelta(hours=h) for h in range(hours + 1)]
     fetched = _fetch_window(grid.points, times[0], times[-1], now)

@@ -81,13 +81,17 @@ export function planTrip(req: PlanRequest, signal?: AbortSignal): Promise<PlanRe
   })
 }
 
-/** The corridor forecast for a plan: same lines, departure, load and (if any) storm. */
+/**
+ * The corridor forecast for a plan: same lines, departure, load, storm (if any)
+ * and weather lattice, so heatmap nodes reuse the forecasts the plan fetched.
+ */
 export function fetchHeatmap(plan: PlanResponse, signal?: AbortSignal): Promise<HeatmapResponse> {
   const body = {
     lines: plan.corridor,
     departure: plan.request.departure,
     load_weight_lb: plan.request.load_weight_lb,
     scenario: plan.scenario,
+    weather_grid: plan.weather_grid,
   }
   return request<HeatmapResponse>('/api/heatmap', {
     method: 'POST',

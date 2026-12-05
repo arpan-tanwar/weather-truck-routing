@@ -10,7 +10,7 @@ Open-Meteo hourly data mixes two kinds of variables:
   bucket that **contains** the ETA, i.e. the timestamp ``ceil(ETA)``. A total
   over one hour is directly an in/hr rate.
 
-Values outside the forecast horizon (Open-Meteo provides ~16 days) are reported
+Values outside the forecast horizon (Open-Meteo provides ~16 days; we ask for 15) are reported
 as unavailable (``None``) rather than guessed.
 """
 
@@ -36,6 +36,8 @@ class HourlyForecast:
     rain_in_hr: Sequence[float | None]  # rain + showers
     snow_in_hr: Sequence[float | None]
     temp_f: Sequence[float | None]
+    # IANA zone of the location ("America/Denver"), as named by Open-Meteo.
+    timezone: str | None = None
 
     def index_nearest(self, t: float) -> int | None:
         if not self.times:

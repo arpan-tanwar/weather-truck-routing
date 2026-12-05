@@ -16,6 +16,7 @@ from routing.domain.corridor import (
     point_budget,
 )
 from routing.domain.geo import LonLat, SegmentIndex, bearing_deg, haversine_m
+from routing.domain.lattice import FINE
 from routing.domain.routes import (
     MIN_UNIQUE_M,
     VIA_PLAN,
@@ -30,7 +31,6 @@ from routing.domain.routes import (
     turns_back_at_via,
     via_points,
 )
-from routing.services import weather
 
 from .conftest import constant_speed_durations, straight_line
 
@@ -303,7 +303,7 @@ class TestCorridor:
             assert round(step / 0.1, 6).is_integer()
         for lon, lat in grid.points:
             # Every node is its own snapped weather location, so lookups are shared.
-            assert weather.snap((lon, lat)) == (lon, lat)
+            assert FINE.snap((lon, lat)) == (lon, lat)
             assert round(lon / grid.lon_step_deg, 6).is_integer()
             assert round(lat / grid.lat_step_deg, 6).is_integer()
         # East-west spacing matches north-south on the ground (to one lattice step).

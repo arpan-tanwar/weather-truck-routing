@@ -92,6 +92,7 @@ describe('requests', () => {
       departure: plan.request.departure,
       load_weight_lb: 34000,
       scenario: plan.scenario,
+      weather_grid: plan.weather_grid,
     })
   })
 

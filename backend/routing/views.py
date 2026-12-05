@@ -15,6 +15,7 @@ from rest_framework.views import APIView
 
 from . import planner, presenters
 from .domain.geo import haversine_m
+from .domain.lattice import FINE
 from .domain.units import METERS_PER_MILE
 from .serializers import GeocodeQuerySerializer, HeatmapRequestSerializer, PlanRequestSerializer
 from .services import geocoding
@@ -134,7 +135,10 @@ class PlanView(APIView):
                     intervals=tuple(data["intervals_miles"]),
                     scenario=data.get("scenario"),
                     hours_of_service=data["hours_of_service"],
-                )
+                ),
+                max_locations=None
+                if settings.OPEN_METEO_API_KEY
+                else settings.WEATHER_PLAN_MAX_LOCATIONS,
             )
         except PlaceError as exc:
             return Response({exc.field: [exc.message]}, status=status.HTTP_400_BAD_REQUEST)
@@ -162,6 +166,7 @@ class HeatmapView(APIView):
                 storm=data.get("scenario"),
                 max_points=settings.HEATMAP_MAX_POINTS,
                 scale_with_length=bool(settings.OPEN_METEO_API_KEY),
+                lattice=data.get("weather_grid") or FINE,
             )
         except ExternalServiceError as exc:
             return upstream_error(exc)

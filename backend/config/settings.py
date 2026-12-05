@@ -152,9 +152,14 @@ OSRM_BASE_URL = os.environ.get("OSRM_BASE_URL", "https://router.project-osrm.org
 # With a commercial key, also set OPEN_METEO_BASE_URL=https://customer-api.open-meteo.com
 OPEN_METEO_BASE_URL = os.environ.get("OPEN_METEO_BASE_URL", "https://api.open-meteo.com")
 OPEN_METEO_API_KEY = os.environ.get("OPEN_METEO_API_KEY", "")
-# Heatmap nodes per trip. Each node is one Open-Meteo "location call" (cached and
-# shared across trips on a 0.1° lattice); see README "Weather API quota".
-HEATMAP_MAX_POINTS = int(os.environ.get("HEATMAP_MAX_POINTS", "250"))
+# Weather locations per trip on the free tier, each one Open-Meteo "location call"
+# (~600 per minute allowed). A plan uses at most WEATHER_PLAN_MAX_LOCATIONS (the
+# lattice coarsens on long trips), its heatmap at most HEATMAP_MAX_POINTS, so a
+# cold plan + heatmap stays within ~500 however long the trip; see docs/DESIGN.md.
+# With OPEN_METEO_API_KEY the plan always uses the 0.1° lattice and the heatmap
+# budget grows with trip length.
+WEATHER_PLAN_MAX_LOCATIONS = int(os.environ.get("WEATHER_PLAN_MAX_LOCATIONS", "280"))
+HEATMAP_MAX_POINTS = int(os.environ.get("HEATMAP_MAX_POINTS", "220"))
 PHOTON_BASE_URL = os.environ.get("PHOTON_BASE_URL", "https://photon.komoot.io")
 NOMINATIM_BASE_URL = os.environ.get("NOMINATIM_BASE_URL", "https://nominatim.openstreetmap.org")
 

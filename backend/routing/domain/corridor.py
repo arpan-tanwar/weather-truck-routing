@@ -14,11 +14,12 @@ than long ones. With a keyed (commercial) Open-Meteo plan, ``point_budget``
 lets the cap grow with trip length (up to 1.6× for coast-to-coast trips); see
 docs/DESIGN.md for the quota arithmetic that keeps it fixed on the free tier.
 
-Grid steps are ``FINE_LATTICE_DEG`` (0.05°, only when the budget allows it) or
-whole multiples of ``LATTICE_DEG`` (0.1°), the lattice checkpoint weather is
-snapped to, and nodes sit on multiples of the step. So heatmap nodes are shared
-with checkpoint lookups and with every other trip that uses the same step: one
-cached forecast serves them all.
+Grid steps are 0.05° (only when the budget allows it) or whole multiples of
+0.1°, and nodes sit on multiples of the step. Only steps *aligned* with the
+trip's weather lattice (``domain.lattice``) are considered: each is a multiple
+or a divisor of the lattice step, so grid nodes near the routes are the very
+nodes the checkpoints were fetched at, and the heatmap reuses those cached
+forecasts instead of spending quota on them again.
 """
 
 from __future__ import annotations
@@ -28,11 +29,12 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from .geo import LonLat, SegmentIndex, cumulative_distances_m
+from .lattice import FINE, KM_PER_DEG_LAT, UNIT_DEG, Lattice, aligned
 
-KM_PER_DEG_LAT = 111.195
-LATTICE_DEG = 0.1
-FINE_LATTICE_DEG = 0.05
+FINE_LATTICE_DEG = UNIT_DEG
 MARGIN_STEPS = 0.5
+# An aligned grid may be this much coarser than the finest grid that fits.
+ALIGNED_SLACK = 0.1
 # Corridors up to this long get the base node budget; longer ones get more, in
 # proportion to their length, up to ``MAX_BUDGET_SCALE`` × the base.
 BUDGET_BASE_KM = 1_500.0
@@ -134,8 +136,15 @@ def _grid(
     return points
 
 
-def build_corridor_grid(lines: Sequence[Sequence[LonLat]], max_points: int = 250) -> CorridorGrid:
-    """The finest grid over the corridor with at most ``max_points`` nodes."""
+def build_corridor_grid(
+    lines: Sequence[Sequence[LonLat]], max_points: int = 220, lattice: Lattice = FINE
+) -> CorridorGrid:
+    """The finest grid over the corridor with at most ``max_points`` nodes.
+
+    A grid aligned with the trip's weather ``lattice`` is preferred when it is at
+    most ``ALIGNED_SLACK`` coarser than the finest grid that fits, since its nodes
+    near the routes reuse the checkpoints' cached forecasts.
+    """
     lines = [line for line in lines if len(line) >= 2]
     if not lines:
         raise ValueError("corridor needs at least one route line")
@@ -148,13 +157,14 @@ def build_corridor_grid(lines: Sequence[Sequence[LonLat]], max_points: int = 250
     # distinct line (overlapping routes share nodes), to skip hopeless candidates.
     area_km2 = max(longest_km, 1.0) * 2 * buffer_km * min(len(lines), 2)
     unit_km = FINE_LATTICE_DEG * KM_PER_DEG_LAT
-    for lon_u, lat_u in _candidate_steps(mid_lat):
+
+    def fit(lon_u: int, lat_u: int) -> CorridorGrid | None:
         cell_km2 = (lat_u * unit_km) * (lon_u * cos_lat * unit_km)
         if area_km2 / cell_km2 > 3 * max_points:
-            continue
+            return None
         points = _grid(lines, lon_u, lat_u, buffer_km, 0.0)
         if len(points) > max_points:
-            continue
+            return None
         # The edge margin is worth having only when it does not cost resolution.
         with_margin = _grid(lines, lon_u, lat_u, buffer_km, MARGIN_STEPS)
         return CorridorGrid(
@@ -163,4 +173,23 @@ def build_corridor_grid(lines: Sequence[Sequence[LonLat]], max_points: int = 250
             lat_step_deg=round(lat_u * FINE_LATTICE_DEG, 4),
             buffer_km=buffer_km,
         )
+
+    def spacing(lon_u: int, lat_u: int) -> float:
+        return max(lat_u, lon_u * cos_lat)
+
+    finest: tuple[float, CorridorGrid] | None = None
+    for lon_u, lat_u in _candidate_steps(mid_lat):
+        is_aligned = aligned(lon_u, lattice.lon_units) and aligned(lat_u, lattice.lat_units)
+        if finest is not None and (spacing(lon_u, lat_u) > finest[0] * (1 + ALIGNED_SLACK)):
+            break
+        if finest is not None and not is_aligned:
+            continue
+        grid = fit(lon_u, lat_u)
+        if grid is None:
+            continue
+        if is_aligned:
+            return grid
+        finest = finest or (spacing(lon_u, lat_u), grid)
+    if finest is not None:
+        return finest[1]
     raise ValueError(f"corridor does not fit in {max_points} grid nodes at any spacing")

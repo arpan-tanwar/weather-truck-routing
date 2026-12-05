@@ -358,17 +358,28 @@ class TestForecastWindow:
         start = datetime(2030, 1, 10, tzinfo=UTC)
         end = datetime(2030, 1, 20, tzinfo=UTC)
         assert planner.forecast_date_range(start, end, today) == (
-            date(2030, 1, 10),
-            date(2030, 1, 16),
+            date(2030, 1, 9),  # local dates lag UTC: start a day early
+            date(2030, 1, 15),  # today + 14, one day inside Open-Meteo's horizon
         )
 
-    def test_spans_at_least_three_days_from_departure(self) -> None:
+    def test_starts_a_day_early_and_spans_four_days(self) -> None:
+        """Local dates (timezone=auto) lag UTC: 02:00 UTC on the 3rd is the 2nd in Denver."""
         today = date(2030, 1, 1)
-        departure = datetime(2030, 1, 2, 23, tzinfo=UTC)
-        # A 6-hour trip and the 48 h heatmap request the same window → shared cache keys.
+        departure = datetime(2030, 1, 3, 2, tzinfo=UTC)
         trip = planner.forecast_date_range(departure, departure + timedelta(hours=6), today)
         heat = planner.forecast_date_range(departure, departure + timedelta(hours=48), today)
-        assert trip == heat == (date(2030, 1, 2), date(2030, 1, 4))
+        assert trip == heat == (date(2030, 1, 2), date(2030, 1, 5))
+
+    def test_long_trip_window_covers_the_heatmap_window(self) -> None:
+        """A 5-day trip asks for more days; its cached forecasts still serve the heatmap."""
+        today = date(2030, 1, 1)
+        departure = datetime(2030, 1, 2, 23, tzinfo=UTC)
+        trip = planner.forecast_date_range(departure, departure + timedelta(days=5), today)
+        heat = planner.forecast_date_range(departure, departure + timedelta(hours=48), today)
+        assert trip is not None
+        assert heat is not None
+        assert trip[0] == heat[0]
+        assert trip[1] > heat[1]
 
     def test_entirely_beyond_horizon(self) -> None:
         today = date(2030, 1, 1)
@@ -393,14 +404,14 @@ class TestHeatmap:
         # 47 mph + 35,000 lb > 30,000 → No Travel east of -97; calm elsewhere.
         assert levels == {0, 4}
 
-    @pytest.mark.parametrize(("scale", "expected"), [(False, 250), (True, 400)])
+    @pytest.mark.parametrize(("scale", "expected"), [(False, 220), (True, 352)])
     def test_node_budget_grows_with_length_only_when_keyed(
         self, departure: datetime, monkeypatch: pytest.MonkeyPatch, scale: bool, expected: int
     ) -> None:
         """Free tier: a coast-to-coast plan already uses most of the per-minute quota."""
         seen: list[int] = []
 
-        def grid(lines: Any, max_points: int) -> Any:
+        def grid(lines: Any, max_points: int, lattice: Any) -> Any:
             seen.append(max_points)
             raise RuntimeError("stop after choosing the budget")
 

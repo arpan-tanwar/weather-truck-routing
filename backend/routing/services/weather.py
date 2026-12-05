@@ -4,13 +4,18 @@ Open-Meteo accepts comma-separated latitude/longitude lists, so checkpoints and
 heatmap nodes are fetched in batches of ``BATCH_SIZE`` with a few batches in
 flight at once. Units requested: wind in mph (server-side conversion),
 precipitation in metric (rain/showers mm, snowfall cm) which we convert to
-inches explicitly (see ``domain.units``), temperature in °F.
+inches explicitly (see ``domain.units``), temperature in °F. Points arrive
+already snapped to the trip's weather lattice (``domain.lattice``).
+
+``timezone=auto`` makes Open-Meteo name each location's IANA time zone (shown
+with checkpoint ETAs); timestamps stay Unix seconds in UTC, but the requested
+dates are then *local* dates, which is why ``planner.forecast_date_range``
+starts a day early.
 """
 
 from __future__ import annotations
 
 import logging
-import math
 import time
 from collections.abc import Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -28,24 +33,13 @@ from .http import ExternalServiceError, get_json
 logger = logging.getLogger(__name__)
 
 BATCH_SIZE = 100
-# A coast-to-coast plan needs ~700 locations: eight batches in flight fetch them in
-# one round trip. (Open-Meteo's quota counts locations, not concurrent requests.)
-MAX_PARALLEL_BATCHES = 8
+# Plan and heatmap need at most a few hundred locations: a few batches in flight
+# fetch them in one round trip. (Open-Meteo's quota counts locations, not
+# concurrent requests.)
+MAX_PARALLEL_BATCHES = 4
 FORECAST_FRESH_S = 60 * 60  # refetch after an hour (models update hourly at best)
 FORECAST_STALE_S = 6 * 60 * 60  # keep older copies as a fallback when Open-Meteo fails
 HOURLY_VARIABLES = "wind_speed_10m,wind_gusts_10m,rain,showers,snowfall,temperature_2m"
-# Weather is fetched at the nearest node of a 0.1° lon/lat lattice (a checkpoint is
-# at most ~5.5 km from its node), comparable to the resolution of the global models
-# behind Open-Meteo. Nearby checkpoints of different routes and intervals then share
-# one cached forecast, which keeps a plan well inside the free API quota.
-SNAP_DEG = 0.1
-
-
-def snap(point: LonLat) -> LonLat:
-    return (
-        round(round(point[0] / SNAP_DEG) * SNAP_DEG, 4),
-        round(round(point[1] / SNAP_DEG) * SNAP_DEG, 4),
-    )
 
 
 def _sum_optional(a: float | None, b: float | None) -> float | None:
@@ -81,11 +75,24 @@ def parse_location(payload: dict[str, Any]) -> HourlyForecast:
         ],
         snow_in_hr=[None if (s := _maybe(snow, i)) is None else cm_to_inches(s) for i in range(n)],
         temp_f=[_maybe(temp, i) for i in range(n)],
+        timezone=payload.get("timezone") or None,
     )
 
 
-def _cache_key(point: LonLat, start: date, end: date) -> str:
-    return f"wtr:om:{point[0]:.4f}:{point[1]:.4f}:{start.isoformat()}:{end.isoformat()}"
+def _cache_key(point: LonLat) -> str:
+    """One entry per location, whatever the dates: it serves any window it covers."""
+    return f"wtr:om2:{point[0]:.4f}:{point[1]:.4f}"
+
+
+# A cache entry: (fetched at, first date, last date, forecast).
+Entry = tuple[float, date, date, HourlyForecast]
+
+
+def _covering(entry: object, start: date, end: date) -> Entry | None:
+    if not (isinstance(entry, tuple) and len(entry) == 4):
+        return None
+    _, first, last, _ = entry
+    return entry if first <= start and last >= end else None  # type: ignore[return-value]
 
 
 def _fetch_batch(points: Sequence[LonLat], start: date, end: date) -> list[HourlyForecast]:
@@ -95,7 +102,7 @@ def _fetch_batch(points: Sequence[LonLat], start: date, end: date) -> list[Hourl
         "hourly": HOURLY_VARIABLES,
         "wind_speed_unit": "mph",
         "temperature_unit": "fahrenheit",
-        "timezone": "GMT",
+        "timezone": "auto",
         "timeformat": "unixtime",
         "start_date": start.isoformat(),
         "end_date": end.isoformat(),
@@ -125,27 +132,28 @@ class ForecastSet(dict[LonLat, HourlyForecast]):
 
 
 def fetch_forecasts(points: Iterable[LonLat], start: date, end: date) -> ForecastSet:
-    """Hourly forecasts for every (already snapped) point between two UTC dates inclusive.
+    """Hourly forecasts for every (already snapped) point between two dates inclusive.
 
-    Cached entries younger than ``FORECAST_FRESH_S`` are used as is. Older ones are
-    refreshed, but kept for ``FORECAST_STALE_S``: if Open-Meteo then fails (quota,
-    outage) and every point still has a stale copy, those are served instead and
-    counted in ``stale_points`` so the caller can say so. Batches that succeed are
-    cached even when another batch fails, so a retry only asks for what is missing.
+    Each location has one cache entry, which serves any request whose dates it
+    covers: the 48 h heatmap reuses the forecasts a plan fetched even when the
+    plan's window is longer (a multi-day trip). Entries younger than
+    ``FORECAST_FRESH_S`` are used as is. Older ones are refreshed, but kept for
+    ``FORECAST_STALE_S``: if Open-Meteo then fails (quota, outage) and every point
+    still has a stale copy, those are served instead and counted in
+    ``stale_points`` so the caller can say so. Batches that succeed are cached
+    even when another batch fails, so a retry only asks for what is missing.
     """
     unique = list(dict.fromkeys(points))
-    keys = {p: _cache_key(p, start, end) for p in unique}
-    hits: dict[str, tuple[float, HourlyForecast]] = (
-        cache.get_many(list(keys.values())) if unique else {}
-    )
+    keys = {p: _cache_key(p) for p in unique}
+    hits: dict[str, object] = cache.get_many(list(keys.values())) if unique else {}
     now = time.time()
     result = ForecastSet()
     stale: dict[LonLat, HourlyForecast] = {}
     for p, k in keys.items():
-        entry = hits.get(k)
-        if not (isinstance(entry, tuple) and len(entry) == 2):
+        entry = _covering(hits.get(k), start, end)
+        if entry is None:
             continue
-        fetched_at, forecast = entry
+        fetched_at, _, _, forecast = entry
         if now - fetched_at < FORECAST_FRESH_S:
             result[p] = forecast
         else:
@@ -157,7 +165,7 @@ def fetch_forecasts(points: Iterable[LonLat], start: date, end: date) -> Forecas
     batches = list(_chunks(missing, BATCH_SIZE))
     workers = max(1, min(MAX_PARALLEL_BATCHES, len(batches)))
     failure: ExternalServiceError | None = None
-    to_cache: dict[str, tuple[float, HourlyForecast]] = {}
+    to_cache: dict[str, Entry] = {}
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = [(batch, pool.submit(_fetch_batch, batch, start, end)) for batch in batches]
         for batch, future in futures:
@@ -168,7 +176,7 @@ def fetch_forecasts(points: Iterable[LonLat], start: date, end: date) -> Forecas
                 continue
             for point, forecast in zip(batch, forecasts, strict=True):
                 result[point] = forecast
-                to_cache[keys[point]] = (now, forecast)
+                to_cache[keys[point]] = (now, start, end, forecast)
     if to_cache:
         cache.set_many(to_cache, FORECAST_STALE_S)
     if failure is None:
@@ -182,7 +190,3 @@ def fetch_forecasts(points: Iterable[LonLat], start: date, end: date) -> Forecas
         result[p] = stale[p]
     result.stale_points = len(unresolved)
     return result
-
-
-def batches_needed(n_points: int) -> int:
-    return math.ceil(n_points / BATCH_SIZE)

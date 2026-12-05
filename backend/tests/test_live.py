@@ -13,7 +13,7 @@ import httpx
 import pytest
 from django.test import Client
 
-from routing.services import weather
+from routing.domain.lattice import UNIT_DEG, Lattice
 
 pytestmark = pytest.mark.live
 
@@ -57,11 +57,15 @@ def test_dallas_to_denver_plan_is_plausible() -> None:
 
     # Cross-check a mid-route checkpoint against a direct Open-Meteo call.
     cp = cps[len(cps) // 2]
+    grid = plan["weather_grid"]
+    lattice = Lattice(round(grid["lon_step"] / UNIT_DEG), round(grid["lat_step"] / UNIT_DEG))
+    node = lattice.snap((cp["lon"], cp["lat"]))
+    assert cp["timezone"] in {"America/Chicago", "America/Denver"}
     direct = httpx.get(
         "https://api.open-meteo.com/v1/forecast",
         params={
-            "latitude": weather.snap((cp["lon"], cp["lat"]))[1],
-            "longitude": weather.snap((cp["lon"], cp["lat"]))[0],
+            "latitude": node[1],
+            "longitude": node[0],
             "hourly": "wind_speed_10m,rain,showers,snowfall",
             "wind_speed_unit": "mph",
             "precipitation_unit": "inch",  # Open-Meteo's own conversion, independent of ours

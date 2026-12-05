@@ -108,6 +108,7 @@ def hourly_payload(
     snow_cm: float | list[float] = 0.0,
     lat: float = 35.0,
     lon: float = -100.0,
+    timezone: str = "America/Chicago",
 ) -> dict[str, Any]:
     def series(v: float | list[float]) -> list[float]:
         return v if isinstance(v, list) else [v] * hours
@@ -116,6 +117,7 @@ def hourly_payload(
     return {
         "latitude": lat,
         "longitude": lon,
+        "timezone": timezone,
         "hourly": {
             "time": [base + 3600 * i for i in range(hours)],
             "wind_speed_10m": series(wind_mph),

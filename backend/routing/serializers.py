@@ -7,6 +7,7 @@ from typing import Any
 
 from rest_framework import serializers
 
+from .domain.lattice import UNIT_DEG, Lattice
 from .domain.sampling import ALLOWED_INTERVALS_MILES
 from .domain.scenario import MAX_RADIUS_KM, MIN_RADIUS_KM, PRESETS, Storm
 from .services.geocoding import in_north_america
@@ -135,6 +136,20 @@ class StormSerializer(serializers.Serializer):
         )
 
 
+class WeatherGridSerializer(serializers.Serializer):
+    """The plan's ``weather_grid``, echoed back so the heatmap reuses its forecasts."""
+
+    lon_step = serializers.FloatField(min_value=0.1, max_value=4.0)
+    lat_step = serializers.FloatField(min_value=0.1, max_value=4.0)
+
+    def to_internal_value(self, data: Any) -> Lattice:
+        attrs = super().to_internal_value(data)
+        units = [attrs[k] / UNIT_DEG for k in ("lon_step", "lat_step")]
+        if any(abs(u - round(u)) > 1e-6 or round(u) % 2 for u in units):
+            raise serializers.ValidationError("Steps must be whole multiples of 0.1°.")
+        return Lattice(lon_units=round(units[0]), lat_units=round(units[1]))
+
+
 class HeatmapRequestSerializer(serializers.Serializer):
     lines = serializers.ListField(
         child=LineField(min_length=2, max_length=MAX_LINE_POINTS), min_length=1, max_length=3
@@ -142,6 +157,7 @@ class HeatmapRequestSerializer(serializers.Serializer):
     departure = serializers.DateTimeField()
     load_weight_lb = serializers.FloatField(min_value=0, max_value=MAX_LOAD_LB)
     scenario = StormSerializer(required=False, allow_null=True, default=None)
+    weather_grid = WeatherGridSerializer(required=False, allow_null=True, default=None)
 
     def validate_departure(self, value: datetime) -> datetime:
         return validate_departure(value, past_grace=HEATMAP_PAST_GRACE)

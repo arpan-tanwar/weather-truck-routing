@@ -299,10 +299,28 @@ class TestWeather:
         assert fc.wind_mph == [5.0, None]
         assert fc.temp_f == [None, None]
 
-    def test_snap(self) -> None:
-        assert weather.snap((-96.7971, 32.7767)) == (-96.8, 32.8)
-        assert weather.snap((-96.824, 32.724)) == (-96.8, 32.7)
-        assert weather.snap((-104.96, 39.74)) == (-105.0, 39.7)
+    def test_parse_reads_the_location_time_zone(self) -> None:
+        payload = hourly_payload(datetime(2030, 1, 1, tzinfo=UTC), 2)
+        assert weather.parse_location(payload).timezone == "America/Chicago"
+        del payload["timezone"]
+        assert weather.parse_location(payload).timezone is None
+
+    @respx.mock
+    def test_one_cache_entry_serves_any_window_it_covers(self) -> None:
+        """The heatmap's 4 days reuse a plan's 6-day fetch; a longer window refetches."""
+        start = datetime(2030, 1, 1, tzinfo=UTC)
+        calls: list[Any] = []
+        respx.get(f"{OPEN_METEO}/v1/forecast").mock(
+            side_effect=weather_side_effect(start, 24 * 6, calls=calls)
+        )
+        point = [(-100.0, 35.0)]
+        weather.fetch_forecasts(point, date(2030, 1, 1), date(2030, 1, 6))
+        weather.fetch_forecasts(point, date(2030, 1, 1), date(2030, 1, 4))
+        weather.fetch_forecasts(point, date(2030, 1, 2), date(2030, 1, 5))
+        assert len(calls) == 1
+        weather.fetch_forecasts(point, date(2030, 1, 1), date(2030, 1, 8))
+        assert len(calls) == 2
+        assert calls[-1].url.params["end_date"] == "2030-01-08"
 
     @respx.mock
     def test_api_key_is_sent_when_configured(self, settings: Any) -> None:
@@ -329,7 +347,8 @@ class TestWeather:
         params = calls[0].url.params
         assert params["wind_speed_unit"] == "mph"
         assert params["timeformat"] == "unixtime"
-        assert params["timezone"] == "GMT"
+        # Each location's own zone (for local ETAs); timestamps stay Unix UTC.
+        assert params["timezone"] == "auto"
         assert "showers" in params["hourly"]
         assert "snowfall" in params["hourly"]
         assert "precipitation_unit" not in params  # metric, converted by us

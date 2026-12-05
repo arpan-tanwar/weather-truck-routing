@@ -196,6 +196,41 @@ class TestPlan:
         assert data["thresholds"]["wind"][0]["value"] == 25.0
         assert len(data["corridor"]) == 3
         assert data["stats"]["weather_points"] > 0
+        # Local time zone of each checkpoint, from Open-Meteo's timezone=auto.
+        assert {c["timezone"] for c in cps} == {"America/Chicago"}
+        assert data["weather_grid"]["lon_step"] == data["weather_grid"]["lat_step"] == 0.1
+        assert data["weather_grid"]["max_offset_km"] == pytest.approx(7.0, abs=0.5)
+
+    def test_weather_locations_are_bounded(
+        self, api: Client, departure: datetime, mocked: Any, settings: Any
+    ) -> None:
+        """A tight budget coarsens the lattice instead of asking for more locations."""
+        settings.WEATHER_PLAN_MAX_LOCATIONS = 20
+        res = post(api, PLAN, body(departure))
+        assert res.status_code == 200, res.content
+        data = res.json()
+        assert data["stats"]["weather_points"] <= 20
+        assert data["weather_grid"]["lat_step"] > 0.1
+        requested = {
+            (lat, lon)
+            for call in mocked.calls
+            if "latitude" in call.request.url.params
+            for lat, lon in zip(
+                call.request.url.params["latitude"].split(","),
+                call.request.url.params["longitude"].split(","),
+                strict=True,
+            )
+        }
+        assert len(requested) <= 20
+
+    def test_api_key_keeps_the_fine_lattice(
+        self, api: Client, departure: datetime, mocked: Any, settings: Any
+    ) -> None:
+        settings.WEATHER_PLAN_MAX_LOCATIONS = 20
+        settings.OPEN_METEO_API_KEY = "key"
+        data = post(api, PLAN, body(departure)).json()
+        assert data["weather_grid"]["lat_step"] == 0.1
+        assert data["stats"]["weather_points"] > 20
 
     def test_hours_of_service_can_be_turned_off(
         self, api: Client, departure: datetime, mocked: Any
@@ -342,6 +377,45 @@ class TestHeatmap:
             assert all(len(row) == n for row in data[key])
         assert max(max(row) for row in data["risk"]) == 3  # load-escalated wind band
         assert data["spacing_km"] > 0
+
+    def test_heatmap_grid_follows_the_plans_weather_grid(
+        self, api: Client, departure: datetime, mocked: Any
+    ) -> None:
+        """Echoing the plan's weather_grid lays the heatmap on the same lattice."""
+        res = post(
+            api,
+            HEATMAP,
+            {
+                "lines": [[list(p) for p in through(ORIGIN, DEST, steps=10)]],
+                "departure": departure.isoformat(),
+                "load_weight_lb": 42_000,
+                "weather_grid": {"lon_step": 0.4, "lat_step": 0.3, "max_offset_km": 24},
+            },
+        )
+        assert res.status_code == 200, res.content
+        grid = res.json()["grid"]
+        for step, lattice_step in ((grid["lon_step"], 0.4), (grid["lat_step"], 0.3)):
+            big, small = max(step, lattice_step), min(step, lattice_step)
+            assert round(big / small, 6).is_integer()
+
+    @pytest.mark.parametrize(
+        "weather_grid", [{"lon_step": 0.25, "lat_step": 0.3}, {"lon_step": 0.05, "lat_step": 0.1}]
+    )
+    def test_weather_grid_must_be_tenths(
+        self, api: Client, departure: datetime, weather_grid: Any
+    ) -> None:
+        res = post(
+            api,
+            HEATMAP,
+            {
+                "lines": [[list(p) for p in through(ORIGIN, DEST, steps=10)]],
+                "departure": departure.isoformat(),
+                "load_weight_lb": 1,
+                "weather_grid": weather_grid,
+            },
+        )
+        assert res.status_code == 400
+        assert "weather_grid" in res.json()
 
     @pytest.mark.parametrize(("hours_ago", "ok"), [(1, True), (5.9, True), (6.1, False)])
     def test_departure_from_an_earlier_plan(

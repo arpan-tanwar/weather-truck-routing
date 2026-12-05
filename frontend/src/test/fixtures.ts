@@ -43,6 +43,7 @@ export function makeCheckpoints(levels: LevelSlug[]): Checkpoint[] {
     lat: 35,
     lon: -100 + i,
     eta: new Date(t0 + i * HOUR).toISOString(),
+    timezone: 'America/Chicago',
     elapsed_s: i * 3600,
     segment_miles: [Math.max(0, i * 50 - 25), i === levels.length - 1 ? i * 50 : i * 50 + 25],
     weather: {
@@ -147,6 +148,7 @@ export function makePlan(): PlanResponse {
     routes,
     analyses: { '10': analysis(10), '25': analysis(25), '50': analysis(50) },
     corridor: routes.map((r) => r.geometry),
+    weather_grid: { lon_step: 0.1, lat_step: 0.1, max_offset_km: 7 },
     thresholds: THRESHOLDS,
     scenario: null,
     warnings: [],

@@ -91,6 +91,8 @@ def checkpoint_json(item: AssessedCheckpoint) -> dict[str, Any]:
         "lon": round(cp.position[0], 5),
         "lat": round(cp.position[1], 5),
         "eta": iso(cp.eta),
+        # Local zone at the checkpoint ("America/Denver"), for showing its ETA.
+        "timezone": item.timezone,
         "elapsed_s": round(cp.elapsed_s),
         "segment_miles": [
             round(meters_to_miles(cp.segment_start_m), 2),
@@ -251,6 +253,8 @@ def plan_json(plan: TripPlan) -> dict[str, Any]:
         "routes": [route_json(r) for r in plan.routes],
         "analyses": {str(a.interval_miles): interval_json(a) for a in plan.analyses},
         "corridor": [_line(line) for line in corridor_lines(plan.routes)],
+        # Where weather was fetched (domain.lattice); echoed back for the heatmap.
+        "weather_grid": plan.lattice.as_dict(plan.mid_lat),
         "thresholds": thresholds_as_dict(),
         "scenario": plan.storm.as_dict() if plan.storm else None,
         "warnings": plan.warnings,

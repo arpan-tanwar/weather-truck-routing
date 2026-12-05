@@ -74,6 +74,8 @@ export interface Checkpoint {
   lat: number
   lon: number
   eta: string
+  /** IANA zone at the checkpoint ("America/Denver"), null when unknown. */
+  timezone: string | null
   elapsed_s: number
   segment_miles: [number, number]
   weather: CheckpointWeather | null
@@ -142,6 +144,8 @@ export interface PlanResponse {
   routes: RouteOption[]
   analyses: Record<string, IntervalAnalysis>
   corridor: LonLat[][]
+  /** Lattice the weather was fetched on; sent back so the heatmap reuses it. */
+  weather_grid: { lon_step: number; lat_step: number; max_offset_km: number }
   thresholds: Thresholds
   /** Present only in what-if mode: the weather in this plan is partly simulated. */
   scenario: Scenario | null
