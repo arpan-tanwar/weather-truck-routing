@@ -162,11 +162,25 @@ function MapViewImpl({
       style: STYLE_URLS[themeRef.current],
       center: US_CENTER,
       zoom: 3.4,
-      attributionControl: { compact: true },
+      attributionControl: false,
       fadeDuration: 0,
     })
     mapRef.current = map
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right')
+    // Phones: the bottom edge belongs to the timeline, so the attribution sits
+    // under the zoom buttons as its (i) button.
+    const narrow = window.matchMedia('(max-width: 899px)').matches
+    map.addControl(
+      new maplibregl.AttributionControl({ compact: true }),
+      narrow ? 'top-right' : 'bottom-right',
+    )
+    if (narrow)
+      map.once('load', () =>
+        map
+          .getContainer()
+          .querySelector('.maplibregl-ctrl-attrib')
+          ?.classList.remove('maplibregl-compact-show'),
+      )
     map.on('movestart', (e: { originalEvent?: unknown }) => {
       if (e.originalEvent) userMovedRef.current = true
     })
