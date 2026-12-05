@@ -74,11 +74,40 @@ class TestGetJson:
         assert route.call_count == 1
 
     @respx.mock
-    def test_minutely_limit_is_retried(self) -> None:
+    def test_minutely_limit_fails_fast_with_a_retry_time(self) -> None:
+        """Sleeping through retries cannot outlast a per-minute quota; say when instead."""
         reason = "Minutely API request limit exceeded. Please try again in one minute."
         route = respx.get(URL).mock(
             side_effect=[
                 httpx.Response(429, json={"error": True, "reason": reason}),
+                httpx.Response(200, json={"ok": True}),
+            ]
+        )
+        with pytest.raises(ExternalServiceError, match="Minutely API request limit") as exc:
+            get_json("svc", URL)
+        assert exc.value.retry_after_s == 60
+        assert route.call_count == 1
+
+    @respx.mock
+    def test_minutely_limit_uses_a_long_retry_after(self) -> None:
+        reason = "Minutely API request limit exceeded."
+        respx.get(URL).mock(
+            return_value=httpx.Response(
+                429, headers={"Retry-After": "42"}, json={"error": True, "reason": reason}
+            )
+        )
+        with pytest.raises(ExternalServiceError) as exc:
+            get_json("svc", URL)
+        assert exc.value.retry_after_s == 42
+
+    @respx.mock
+    def test_minutely_limit_with_a_short_retry_after_is_retried(self) -> None:
+        reason = "Minutely API request limit exceeded."
+        route = respx.get(URL).mock(
+            side_effect=[
+                httpx.Response(
+                    429, headers={"Retry-After": "1"}, json={"error": True, "reason": reason}
+                ),
                 httpx.Response(200, json={"ok": True}),
             ]
         )
@@ -145,7 +174,7 @@ class TestOsrm:
         params = route.calls[0].request.url.params
         assert params["alternatives"] == "3"
         assert params["overview"] == "full"
-        assert params["geometries"] == "geojson"
+        assert params["geometries"] == "polyline6"
         assert "duration" in params["annotations"]
         assert "/route/v1/driving/-100,35;-95,35" in str(route.calls[0].request.url)
 

@@ -7,7 +7,7 @@ from typing import Any
 
 from django.conf import settings
 
-from ..domain.geo import LonLat, haversine_m
+from ..domain.geo import LonLat, decode_polyline, haversine_m
 from ..domain.naming import RoadStep, split_refs
 from ..domain.routes import RouteCandidate, RouteSource
 from .http import ExternalServiceError, cache_key, cached, get_json
@@ -73,8 +73,15 @@ def _uses_ferry(route: dict[str, Any]) -> bool:
     )
 
 
+def _geometry(geometry: str | dict[str, Any]) -> list[LonLat]:
+    """Route geometry from ``polyline6`` (what we request) or GeoJSON."""
+    if isinstance(geometry, str):
+        return decode_polyline(geometry, 6)
+    return [(float(c[0]), float(c[1])) for c in geometry["coordinates"]]
+
+
 def parse_route(route: dict[str, Any], source: RouteSource) -> RouteCandidate:
-    coords: list[LonLat] = [(float(c[0]), float(c[1])) for c in route["geometry"]["coordinates"]]
+    coords = _geometry(route["geometry"])
     durations: list[float] = []
     distances: list[float] = []
     legs = route.get("legs", [])
@@ -115,7 +122,10 @@ def fetch_routes(waypoints: Sequence[LonLat], *, alternatives: bool) -> list[Rou
     params = {
         "alternatives": "3" if alternatives else "false",
         "overview": "full",
-        "geometries": "geojson",
+        # Encoded polylines are about half the size of GeoJSON arrays; a
+        # coast-to-coast answer with alternatives is megabytes, and downloading
+        # it is most of the routing time.
+        "geometries": "polyline6",
         # Steps carry the leg summaries ("I 35W, US 287") and each step's travel
         # mode, which is how ferry crossings are detected: the public server
         # rejects ``exclude=ferry`` ("Exclude flag combination is not supported").

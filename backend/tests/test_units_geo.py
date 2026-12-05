@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import itertools
 import math
 
 import pytest
@@ -80,3 +81,30 @@ class TestGeo:
         near = idx.distance_m((-99.5, 35.1), 20_000)
         assert near == pytest.approx(11_120, rel=0.01)
         assert math.isinf(idx.distance_m((-99.5, 36), 20_000))
+
+
+class TestPolyline:
+    def test_decodes_the_reference_example(self) -> None:
+        # Google's documented example, precision 5.
+        assert geo.decode_polyline("_p~iF~ps|U_ulLnnqC_mqNvxq`@", 5) == [
+            (-120.2, 38.5),
+            (-120.95, 40.7),
+            (-126.453, 43.252),
+        ]
+
+    def test_round_trips_at_osrm_precision(self) -> None:
+        coords = [(-122.332101, 47.606209), (-104.990251, 39.739236), (-84.387982, 33.748995)]
+        assert geo.decode_polyline(geo.encode_polyline(coords, 6), 6) == coords
+
+    def test_empty(self) -> None:
+        assert geo.decode_polyline("") == []
+
+
+def test_cumulative_distances_match_haversine_sums() -> None:
+    coords = [(-100 + 0.37 * i, 35 + 0.21 * math.sin(i)) for i in range(40)]
+    cum = geo.cumulative_distances_m(coords)
+    expected = [0.0]
+    for a, b in itertools.pairwise(coords):
+        expected.append(expected[-1] + geo.haversine_m(a, b))
+    assert cum == pytest.approx(expected, rel=1e-12)
+    assert geo.cumulative_distances_m([]) == [0.0]

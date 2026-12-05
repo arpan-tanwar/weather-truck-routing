@@ -291,6 +291,24 @@ class TestPlan:
         assert data["error"] == "upstream_unavailable"
         assert "OSRM" in data["detail"]
 
+    def test_weather_per_minute_quota_says_when_to_retry(
+        self, api: Client, departure: datetime
+    ) -> None:
+        reason = "Minutely API request limit exceeded. Please try again in one minute."
+        with respx.mock:
+            respx.get(url__startswith=OSRM).mock(side_effect=osrm_handler())
+            respx.get(f"{OPEN_METEO}/v1/forecast").mock(
+                return_value=httpx.Response(429, json={"error": True, "reason": reason})
+            )
+            res = post(api, PLAN, body(departure))
+        assert res.status_code == 503
+        assert res["Retry-After"] == "60"
+        data = res.json()
+        assert data["error"] == "upstream_busy"
+        assert data["retry_after_s"] == 60
+        assert "Minutely API request limit exceeded" in data["detail"]
+        assert "about 60 seconds" in data["detail"]
+
     def test_weather_down(self, api: Client, departure: datetime) -> None:
         with respx.mock:
             respx.get(url__startswith=OSRM).mock(side_effect=osrm_handler())

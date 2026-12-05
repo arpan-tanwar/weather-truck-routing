@@ -17,6 +17,10 @@ from django.core.cache import cache
 logger = logging.getLogger(__name__)
 
 RETRYABLE_STATUSES = frozenset({429, 500, 502, 503, 504})
+MAX_RETRY_DELAY_S = 5.0
+# Open-Meteo's per-minute quota clears within a minute; when it does not say
+# exactly when, the caller is told to come back after this long.
+MINUTELY_RETRY_AFTER_S = 60.0
 
 _client: httpx.Client | None = None
 
@@ -24,11 +28,20 @@ _client: httpx.Client | None = None
 class ExternalServiceError(Exception):
     """A third-party service failed or returned something unusable."""
 
-    def __init__(self, service: str, message: str, status: int | None = None) -> None:
+    def __init__(
+        self,
+        service: str,
+        message: str,
+        status: int | None = None,
+        retry_after_s: float | None = None,
+    ) -> None:
         super().__init__(f"{service}: {message}")
         self.service = service
         self.message = message
         self.status = status
+        # Set when the provider said the request can succeed later (a per-minute
+        # quota): the API passes it on so the browser can retry by itself.
+        self.retry_after_s = retry_after_s
 
 
 def client() -> httpx.Client:
@@ -43,13 +56,19 @@ def client() -> httpx.Client:
     return _client
 
 
+def _retry_after(response: httpx.Response | None) -> float | None:
+    if response is None or not (value := response.headers.get("Retry-After")):
+        return None
+    with contextlib.suppress(ValueError):
+        return max(0.0, float(value))
+    return None
+
+
 def _retry_delay(attempt: int, response: httpx.Response | None) -> float:
-    base = settings.HTTP_RETRY_BASE_DELAY_S
-    delay = base * (2**attempt)
-    if response is not None and (retry_after := response.headers.get("Retry-After")):
-        with contextlib.suppress(ValueError):
-            delay = max(delay, float(retry_after))
-    return min(delay, 5.0)
+    delay = settings.HTTP_RETRY_BASE_DELAY_S * (2**attempt)
+    if (retry_after := _retry_after(response)) is not None:
+        delay = max(delay, retry_after)
+    return min(delay, MAX_RETRY_DELAY_S)
 
 
 def _rate_limit_reason(response: httpx.Response) -> str:
@@ -62,9 +81,24 @@ def _rate_limit_reason(response: httpx.Response) -> str:
 
 
 def _quota_exhausted(reason: str) -> bool:
-    """Open-Meteo says which limit was hit; only the per-minute one is worth retrying."""
+    """Open-Meteo says which limit was hit; hourly and daily ones cannot clear in time."""
     lowered = reason.lower()
     return "hourly" in lowered or "daily" in lowered
+
+
+def _minutely_wait_s(reason: str, response: httpx.Response) -> float | None:
+    """How long a per-minute quota needs to clear, if longer than we would wait.
+
+    Without a short ``Retry-After`` the limit takes up to a minute to clear, so
+    sleeping through retries would only add latency to a request that fails
+    anyway; the caller is told when to try again instead.
+    """
+    if "minutely" not in reason.lower():
+        return None
+    retry_after = _retry_after(response)
+    if retry_after is not None and retry_after <= MAX_RETRY_DELAY_S:
+        return None
+    return retry_after if retry_after is not None else MINUTELY_RETRY_AFTER_S
 
 
 def get_json(
@@ -100,6 +134,8 @@ def get_json(
             if status == 429 and _quota_exhausted(last_error):
                 # An hourly/daily quota will not reset within our retry window.
                 break
+            if status == 429 and (wait_s := _minutely_wait_s(last_error, response)) is not None:
+                raise ExternalServiceError(service, last_error, status, retry_after_s=wait_s)
         if attempt < attempts - 1:
             delay = _retry_delay(attempt, response)
             logger.warning("%s %s, retrying in %.2fs", service, last_error, delay)

@@ -69,7 +69,10 @@ def sample_checkpoints(
     interval_miles: float,
     departure: datetime,
     stops: Sequence[Stop] = (),
+    cum_m: Sequence[float] | None = None,
 ) -> list[Checkpoint]:
+    """Checkpoints every ``interval_miles``; ``cum_m`` (cumulative distance per
+    vertex) may be passed when the caller already has it."""
     if len(coords) < 2:
         raise ValueError("route geometry needs at least two coordinates")
     if len(segment_durations_s) != len(coords) - 1:
@@ -79,7 +82,8 @@ def sample_checkpoints(
     if departure.tzinfo is None:
         raise ValueError("departure must be timezone-aware")
 
-    cum_m = cumulative_distances_m(coords)
+    if cum_m is None:
+        cum_m = cumulative_distances_m(coords)
     cum_s = [0.0]
     for d in segment_durations_s:
         cum_s.append(cum_s[-1] + max(0.0, d))
@@ -124,10 +128,14 @@ def sample_checkpoints(
 
 
 def locate(
-    coords: Sequence[LonLat], segment_durations_s: Sequence[float], driving_s: float
+    coords: Sequence[LonLat],
+    segment_durations_s: Sequence[float],
+    driving_s: float,
+    cum_m: Sequence[float] | None = None,
 ) -> tuple[float, LonLat]:
     """Distance along the route (m) and position after ``driving_s`` of driving."""
-    cum_m = cumulative_distances_m(coords)
+    if cum_m is None:
+        cum_m = cumulative_distances_m(coords)
     elapsed = 0.0
     for j, d in enumerate(segment_durations_s):
         d = max(0.0, d)

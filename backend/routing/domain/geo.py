@@ -22,11 +22,73 @@ def haversine_m(a: LonLat, b: LonLat) -> float:
 
 
 def cumulative_distances_m(coords: Sequence[LonLat]) -> list[float]:
-    """Cumulative haversine distance at each vertex (first is 0)."""
+    """Cumulative haversine distance at each vertex (first is 0).
+
+    Same formula as ``haversine_m``, inlined with each vertex's radians and
+    cosine computed once: long routes have tens of thousands of vertices.
+    """
     out = [0.0]
+    if not coords:
+        return out
+    radians, sin, cos, asin, sqrt = math.radians, math.sin, math.cos, math.asin, math.sqrt
+    diameter = 2 * EARTH_RADIUS_M
+    total = 0.0
+    lon1, lat1 = radians(coords[0][0]), radians(coords[0][1])
+    cos1 = cos(lat1)
     for i in range(1, len(coords)):
-        out.append(out[-1] + haversine_m(coords[i - 1], coords[i]))
+        lon2, lat2 = radians(coords[i][0]), radians(coords[i][1])
+        cos2 = cos(lat2)
+        h = sin((lat2 - lat1) / 2) ** 2 + cos1 * cos2 * sin((lon2 - lon1) / 2) ** 2
+        total += diameter * asin(min(1.0, sqrt(h)))
+        out.append(total)
+        lon1, lat1, cos1 = lon2, lat2, cos2
     return out
+
+
+def decode_polyline(encoded: str, precision: int = 6) -> list[LonLat]:
+    """Decode a Google encoded polyline (OSRM's ``polyline6``) to ``(lon, lat)`` pairs.
+
+    The encoding stores (lat, lon) deltas as variable-length base-64 integers;
+    it is about half the size of the same line as GeoJSON, which matters for
+    long routes downloaded from a public server.
+    """
+    factor = 10.0**precision
+    coords: list[LonLat] = []
+    index = lat = lon = 0
+    n = len(encoded)
+    while index < n:
+        deltas: list[int] = []
+        for _ in range(2):
+            shift = result = 0
+            while True:
+                b = ord(encoded[index]) - 63
+                index += 1
+                result |= (b & 0x1F) << shift
+                shift += 5
+                if b < 0x20:
+                    break
+            deltas.append(~(result >> 1) if result & 1 else result >> 1)
+        lat += deltas[0]
+        lon += deltas[1]
+        coords.append((lon / factor, lat / factor))
+    return coords
+
+
+def encode_polyline(coords: Sequence[LonLat], precision: int = 6) -> str:
+    """Inverse of ``decode_polyline`` (used by tests and fixtures)."""
+    factor = 10**precision
+    out: list[str] = []
+    prev_lat = prev_lon = 0
+    for lon, lat in coords:
+        ilat, ilon = round(lat * factor), round(lon * factor)
+        for delta in (ilat - prev_lat, ilon - prev_lon):
+            value = ~(delta << 1) if delta < 0 else delta << 1
+            while value >= 0x20:
+                out.append(chr((0x20 | (value & 0x1F)) + 63))
+                value >>= 5
+            out.append(chr(value + 63))
+        prev_lat, prev_lon = ilat, ilon
+    return "".join(out)
 
 
 def interpolate(a: LonLat, b: LonLat, t: float) -> LonLat:

@@ -43,6 +43,9 @@ SIMILAR_OVERLAP = 0.8
 MIN_UNIQUE_M = 20_000.0
 OVERLAP_TOLERANCE_M = 120.0
 OVERLAP_SAMPLE_SPACING_M = 1_000.0
+# Very long routes are sampled more sparsely (at most this many points), which keeps
+# the comparison fast while each sample still stands for only a few km of road.
+OVERLAP_MAX_SAMPLES = 2_000
 TURN_BACK_DEG = 120.0
 # The heading change is measured with chords of both lengths and must reach
 # TURN_BACK_DEG with each, so it is a reversal of the route, not a ramp or a bend.
@@ -76,16 +79,24 @@ class RouteCandidate:
     # The roads driven, step by step (for naming the route).
     road_steps: tuple[RoadStep, ...] = ()
     _index: SegmentIndex | None = field(default=None, repr=False, compare=False)
+    _cum_m: list[float] | None = field(default=None, repr=False, compare=False)
 
     @property
     def duration_s(self) -> float:
         return sum(self.segment_durations_s)
 
     @property
+    def cum_m(self) -> list[float]:
+        """Cumulative distance at each vertex, computed once per geometry."""
+        if self._cum_m is None:
+            self._cum_m = cumulative_distances_m(self.coords)
+        return self._cum_m
+
+    @property
     def distance_m(self) -> float:
         """Haversine length of the geometry: the same measure checkpoint mileage uses,
         so per-level miles always add up to the displayed route distance."""
-        return cumulative_distances_m(self.coords)[-1] if len(self.coords) > 1 else 0.0
+        return self.cum_m[-1] if len(self.coords) > 1 else 0.0
 
     @property
     def index(self) -> SegmentIndex:
@@ -131,14 +142,17 @@ def remove_loops(candidate: RouteCandidate) -> RouteCandidate:
         segment_distances_m=dists,
         via_index=via_index,
         _index=None,
+        _cum_m=None,
     )
 
 
-def resample(coords: Sequence[LonLat], spacing_m: float) -> list[LonLat]:
+def resample(
+    coords: Sequence[LonLat], spacing_m: float, cum: Sequence[float] | None = None
+) -> list[LonLat]:
     """Points every ``spacing_m`` along the polyline (always includes both ends)."""
     if len(coords) < 2:
         return list(coords)
-    cum = cumulative_distances_m(coords)
+    cum = cum if cum is not None else cumulative_distances_m(coords)
     total = cum[-1]
     out: list[LonLat] = []
     j = 0
@@ -156,7 +170,8 @@ def resample(coords: Sequence[LonLat], spacing_m: float) -> list[LonLat]:
 
 def overlap_fraction(a: RouteCandidate, b: RouteCandidate) -> float:
     """Share of ``a``'s length lying within ``OVERLAP_TOLERANCE_M`` of ``b``."""
-    samples = resample(a.coords, OVERLAP_SAMPLE_SPACING_M)
+    spacing = max(OVERLAP_SAMPLE_SPACING_M, a.distance_m / OVERLAP_MAX_SAMPLES)
+    samples = resample(a.coords, spacing, a.cum_m)
     if not samples:
         return 0.0
     near = sum(
@@ -172,10 +187,12 @@ def _point_at(coords: Sequence[LonLat], cum: Sequence[float], target_m: float) -
     return interpolate(coords[j], coords[j + 1], t)
 
 
-def point_along(coords: Sequence[LonLat], fraction: float) -> LonLat:
+def point_along(
+    coords: Sequence[LonLat], fraction: float, cum: Sequence[float] | None = None
+) -> LonLat:
     if len(coords) < 2:
         return coords[0]
-    cum = cumulative_distances_m(coords)
+    cum = cum if cum is not None else cumulative_distances_m(coords)
     return _point_at(coords, cum, cum[-1] * fraction)
 
 
@@ -186,7 +203,7 @@ def via_points(primary: RouteCandidate) -> list[LonLat]:
     heading = bearing_deg(origin, dest)
     points: list[LonLat] = []
     for position, fraction in VIA_PLAN:
-        anchor = point_along(primary.coords, position)
+        anchor = point_along(primary.coords, position, primary.cum_m)
         for side in (-90.0, 90.0):
             points.append(destination_point(anchor, heading + side, straight * fraction))
     return points
@@ -221,7 +238,7 @@ def turns_back_at_via(candidate: RouteCandidate) -> bool:
     coords = candidate.coords
     if v is None or not 0 <= v < len(coords):
         return False
-    cum = cumulative_distances_m(coords)
+    cum = candidate.cum_m
     for i in range(len(coords)):
         if abs(cum[i] - cum[v]) > TURN_BACK_SEARCH_M:
             continue

@@ -28,7 +28,9 @@ from .http import ExternalServiceError, get_json
 logger = logging.getLogger(__name__)
 
 BATCH_SIZE = 100
-MAX_PARALLEL_BATCHES = 4
+# A coast-to-coast plan needs ~700 locations: eight batches in flight fetch them in
+# one round trip. (Open-Meteo's quota counts locations, not concurrent requests.)
+MAX_PARALLEL_BATCHES = 8
 FORECAST_FRESH_S = 60 * 60  # refetch after an hour (models update hourly at best)
 FORECAST_STALE_S = 6 * 60 * 60  # keep older copies as a fallback when Open-Meteo fails
 HOURLY_VARIABLES = "wind_speed_10m,wind_gusts_10m,rain,showers,snowfall,temperature_2m"

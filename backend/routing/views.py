@@ -46,6 +46,22 @@ def error(code: str, detail: str, http_status: int) -> Response:
 
 def upstream_error(exc: ExternalServiceError) -> Response:
     logger.warning("upstream failure: %s", exc)
+    if exc.retry_after_s is not None:
+        # A per-minute quota: the same request will work shortly, so say when.
+        wait_s = max(1, round(exc.retry_after_s))
+        response = Response(
+            {
+                "error": "upstream_busy",
+                "detail": (
+                    f"{exc.service} is busy ({exc.message}). "
+                    f"This request will work again in about {wait_s} seconds."
+                ),
+                "retry_after_s": wait_s,
+            },
+            status=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+        response["Retry-After"] = str(wait_s)
+        return response
     return error(
         "upstream_unavailable",
         f"{exc.service} is unavailable right now ({exc.message}). Please try again.",

@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 from django.core.cache import cache
 
-from routing.domain.geo import LonLat, cumulative_distances_m
+from routing.domain.geo import LonLat, cumulative_distances_m, decode_polyline, encode_polyline
 from routing.domain.units import METERS_PER_MILE
 from routing.services import http as http_service
 
@@ -81,7 +81,7 @@ def osrm_route_json(
             }
         )
     return {
-        "geometry": {"type": "LineString", "coordinates": [list(c) for c in coords]},
+        "geometry": encode_polyline(coords, 6),
         "distance": sum(distances),
         "duration": sum(durations),
         "legs": leg_objs,
@@ -90,7 +90,7 @@ def osrm_route_json(
 
 def osrm_response(*routes: dict[str, Any], snap_m: tuple[float, ...] = ()) -> dict[str, Any]:
     """OSRM's JSON. ``snap_m`` gives each waypoint's snap distance (default: on the road)."""
-    first = routes[0]["geometry"]["coordinates"] if routes else [[0, 0]]
+    first = decode_polyline(routes[0]["geometry"], 6) if routes else [(0.0, 0.0)]
     snaps = snap_m or (0.0, 0.0)
     waypoints = [
         {"name": "", "distance": d, "location": first[0] if i == 0 else first[-1]}
