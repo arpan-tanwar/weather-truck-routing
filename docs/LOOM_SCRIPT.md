@@ -13,7 +13,7 @@ a route through a forecast storm) to show non-green risk.
 
 - "This is Headwind, a weather-aware routing tool for truck drivers. You give it a trip, a departure
   time and a load weight; it compares three routes by the weather the truck will actually drive into
-  and recommends the safest one, balancing risk against drive time."
+  and recommends the safest one, balancing risk against door-to-door travel time."
 - Point at the layout: map first, planner panel on the left, forecast timeline along the bottom.
 
 ## 2. Planning a trip (0:45–2:00)
@@ -21,12 +21,13 @@ a route through a forecast storm) to show non-green risk.
 - Type "Dallas" in From and pick Dallas, Texas from the suggestions (debounced, keyboard-accessible).
   Same for Denver.
 - Departure defaults to the next full hour. Change the load from 34,000 to 44,000 lb and read the hint:
-  "Over 40,000 lb: 35–44 mph wind counts as Severe, 45 mph and up as No Travel." The hint tracks the
+  "Over 40,000 lb: wind of 35–44 mph is Severe, 45 mph or more No Travel." The hint tracks the
   same load rules the backend applies.
 - Point at the "Hours-of-service rest stops" checkbox (on by default): a 30-minute break after 8 h of
   driving and a 10-hour rest after 11 h, so later ETAs, and the weather checked at them, are realistic.
 - Press Plan routes. Narrate the progress steps: finding three distinct routes, sampling checkpoints,
-  fetching each checkpoint's forecast for the hour you arrive, scoring.
+  fetching each checkpoint's forecast for the hour you arrive, scoring. On a phone the page scrolls to
+  the recommendation by itself when the plan arrives.
 
 ## 3. Reading the recommendation (2:00–3:15)
 
@@ -38,18 +39,20 @@ a route through a forecast storm) to show non-green risk.
   decides: 0.00 vs 0.02 on Route A (0 = all Low, 4 = all No Travel), and even a small difference
   counts." A single Moderate checkpoint is enough to flip it, by design: safety before time.
 - Explain the ranking order: No Travel miles first (a route with any is not drivable), then Severe
-  miles, High miles, average risk, drive time.
-- Walk through a route card: its name from the road refs ("via US-287, I-25"), distance, trip time
-  (drive time plus rest stops), arrival with time zone, the Z (rest) and B (break) stops on the map, the stacked bar of miles per level, Severe /
+  miles, High miles, average risk, then travel time.
+- Walk through a route card: its name from the road refs ("via US-287, I-25"), distance, travel time
+  (driving plus rest stops), arrival with time zone, the Z (rest) and B (break) stops on the map, the stacked bar of miles per level, Severe /
   High miles and average risk.
 - Toggle 10 / 25 / 50 mi. "All three intervals come back in one response, so this is instant; with
-  10-mile sampling a short storm is less likely to slip between checkpoints."
+  10-mile sampling a short storm is less likely to slip between checkpoints." If the recommendation
+  changes with the interval, the selection follows it, unless you picked a route yourself.
 
 ## 4. The map and checkpoints (3:15–4:30)
 
 - Click another route on the map or its card to select it; its checkpoints appear colored by risk.
 - Click a checkpoint: ETA, wind, gusts, rain and snow rates, temperature, the level, and why
-  ("Severe because of the load rule"). Mention gusts are shown for context; the rules use sustained wind.
+  ("Severe because of the load rule"). The popup names the exact hours: wind is the forecast for the
+  hour nearest the ETA, rain and snow the total for the hour that contains it ("3:00–4:00 AM"). Mention gusts are shown for context; the rules use sustained wind.
 - Open "Show N checkpoints" in the card: the same data as a keyboard-friendly list; clicking a row flies
   the map there.
 
@@ -65,6 +68,8 @@ a route through a forecast storm) to show non-green risk.
 - If the real weather is calm: open "What-if: simulate a storm", pick Windstorm and plan again. Point at
   the "Simulated weather" banner, the storm on the fastest route, and the recommendation moving to a
   detour. "Same pipeline, only the input forecast is overlaid; it is never shown as real weather."
+- Mention degraded mode: if the corridor forecast fails, the plan stays with a Retry button, and a
+  re-plan that fails keeps the previous plan and its heatmap on screen.
 - Optionally show the light basemap toggle and a phone-width window (map on top with both trip ends
   in view, compact timeline, planner as a sheet).
 
@@ -95,9 +100,13 @@ Open the editor:
 - `domain/scoring.py`: the lexicographic key, with No Travel miles as the pre-criterion;
   `presenters.recommendation_summary` turns it into one sentence.
 - `domain/scenario.py`: the what-if storm, a drifting Gaussian cell overlaid with `max(real, storm)`.
-- `services/weather.py`: lattice dedupe, shared cache keys, batches, stale fallback, no retry on quota 429s.
+- `services/weather.py` + `services/http.py`: lattice dedupe, shared cache keys, parallel batches, stale
+  fallback; a per-minute quota 429 becomes a 503 with `retry_after_s` that the browser retries by itself.
+- `domain/corridor.py`: the finest heatmap grid that fits the 250-node budget (see docs/DESIGN.md for
+  the quota arithmetic).
 - Frontend: `lib/heatRaster.ts` precomputes bicubic stencils once so each hour is one pass;
-  `map/MapView.tsx` creates layers once and updates sources imperatively; `lib/hourStore.ts`
+  `map/MapView.tsx` creates layers once and updates sources imperatively, with the heat layer, camera
+  fit and markers in their own hooks (`useHeatLayer`, `useTripFit`, `useTruckMarkers`); `lib/hourStore.ts`
   keeps the slider hour outside React so scrubbing doesn't re-render the app.
 
 ## 7. Quality and deployment (7:45–8:30)
