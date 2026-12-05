@@ -190,6 +190,9 @@ class TestPlan:
         assert severe["risk"]["triggered_by"] == ["load"]
         assert "40,000" in severe["risk"]["load_rule"]
         assert severe["weather"]["wind_mph"] == 40.0
+        eta = datetime.fromisoformat(severe["eta"])
+        precip_end = datetime.fromisoformat(severe["weather"]["precip_hour_end"])
+        assert timedelta(0) <= precip_end - eta < timedelta(hours=1)
         assert data["thresholds"]["wind"][0]["value"] == 25.0
         assert len(data["corridor"]) == 3
         assert data["stats"]["weather_points"] > 0

@@ -35,6 +35,16 @@ export function formatClock(iso: string | number | Date): string {
   return clock.format(new Date(iso))
 }
 
+/** "3:00–4:00 AM EST": an hour-long window ending at ``end``, in the browser's zone. */
+export function formatHourWindow(end: string | number | Date): string {
+  const stop = new Date(end)
+  const start = new Date(stop.getTime() - 3_600_000)
+  const [from, to] = [formatClock(start), formatClock(stop)]
+  // "3:00–4:00 AM", but "11:00 AM–12:00 PM" when the window crosses noon or midnight.
+  const sameHalf = from.slice(-2) === to.slice(-2)
+  return `${sameHalf ? from.slice(0, -3) : from}–${to} ${localTimeZoneLabel(stop)}`
+}
+
 /** "Fri 3:40 PM" – weekday makes multi-day trips unambiguous. */
 export function formatDayClock(iso: string | number | Date): string {
   return dayClock.format(new Date(iso))

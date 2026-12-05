@@ -100,6 +100,8 @@ def checkpoint_json(item: AssessedCheckpoint) -> dict[str, Any]:
         if sample is None
         else {
             "valid_time": iso(sample.valid_time),
+            # Rain and snow are totals for the hour ending here (it contains the ETA).
+            "precip_hour_end": iso(sample.precip_end),
             "wind_mph": _r(sample.wind_mph, 1),
             "gust_mph": _r(sample.gust_mph, 1),
             "rain_in_hr": _r(sample.rain_in_hr, 3),

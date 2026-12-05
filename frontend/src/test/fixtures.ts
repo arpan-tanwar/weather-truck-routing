@@ -2,6 +2,7 @@ import type {
   Checkpoint,
   HeatmapResponse,
   LevelSlug,
+  PlanRequest,
   PlanResponse,
   RouteStop,
   RouteSummary,
@@ -46,6 +47,7 @@ export function makeCheckpoints(levels: LevelSlug[]): Checkpoint[] {
     segment_miles: [Math.max(0, i * 50 - 25), i === levels.length - 1 ? i * 50 : i * 50 + 25],
     weather: {
       valid_time: new Date(t0 + i * HOUR).toISOString(),
+      precip_hour_end: new Date(t0 + i * HOUR).toISOString(),
       wind_mph: 10,
       gust_mph: 15,
       rain_in_hr: 0,
@@ -176,3 +178,17 @@ export function makeHeatmap(): HeatmapResponse {
     warnings: [],
   }
 }
+
+const SEATTLE = { label: 'Seattle, Washington', lat: 47.6062, lon: -122.3321 }
+const ATLANTA = { label: 'Atlanta, Georgia', lat: 33.749, lon: -84.388 }
+const DALLAS = { label: 'Dallas, Texas', lat: 32.7767, lon: -96.797 }
+const DENVER = { label: 'Denver, Colorado', lat: 39.7392, lon: -104.9903 }
+
+export const SHORT_TRIP: PlanRequest = {
+  origin: DALLAS,
+  destination: DENVER,
+  departure: DEPARTURE,
+  load_weight_lb: 34000,
+}
+
+export const LONG_TRIP: PlanRequest = { ...SHORT_TRIP, origin: SEATTLE, destination: ATLANTA }

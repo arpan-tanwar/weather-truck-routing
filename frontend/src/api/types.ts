@@ -56,7 +56,10 @@ export interface CheckpointRisk {
 }
 
 export interface CheckpointWeather {
+  /** Hour of the instantaneous values (wind, gusts, temperature): nearest the ETA. */
   valid_time: string
+  /** Rain and snow are totals for the hour ending here, the hour containing the ETA. */
+  precip_hour_end: string
   wind_mph: number | null
   gust_mph: number | null
   rain_in_hr: number | null

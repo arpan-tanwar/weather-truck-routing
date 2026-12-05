@@ -1,5 +1,5 @@
 import type { Checkpoint } from '../api/types'
-import { formatDayClockZone, formatRate } from '../lib/format'
+import { formatDayClockZone, formatHourWindow, formatRate } from '../lib/format'
 import { levelInfo } from '../lib/risk'
 
 const FACTOR_LABEL: Record<string, string> = {
@@ -76,12 +76,18 @@ export function checkpointPopup(cp: Checkpoint, routeId: string): HTMLElement {
       : `${info.label} because of ${risk.triggered_by.map((f) => FACTOR_LABEL[f] ?? f).join(' and ')}.`
   root.append(el('p', 'cp-popup-why', why))
   if (risk.load_rule) root.append(el('p', 'cp-popup-rule', risk.load_rule))
-  root.append(
-    el(
-      'p',
-      'cp-popup-note',
-      `Forecast for ${formatDayClockZone(w.valid_time)}. Gusts shown for context only.`,
-    ),
-  )
+  root.append(el('p', 'cp-popup-note', forecastTiming(w.valid_time, w.precip_hour_end)))
   return root
+}
+
+/**
+ * Which forecast hours the values come from: wind, gusts and temperature are
+ * the hourly value nearest the ETA; rain and snow are the totals for the hour
+ * that contains the ETA (Open-Meteo stamps a total with the hour it ends).
+ */
+export function forecastTiming(validTime: string, precipHourEnd: string): string {
+  return (
+    `Wind, gusts and temperature: forecast for ${formatDayClockZone(validTime)}. ` +
+    `Rain and snow: totals for ${formatHourWindow(precipHourEnd)}. Gusts are shown for context only.`
+  )
 }

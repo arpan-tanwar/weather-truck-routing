@@ -42,6 +42,8 @@ def test_hour_selection(offset_min: int, wind_hour: int, precip_hour: int) -> No
     assert s.rain_in_hr == pytest.approx(0.01 * precip_hour)
     assert s.snow_in_hr == pytest.approx(0.1 * precip_hour)
     assert s.valid_time == T0 + timedelta(hours=wind_hour)
+    # Rain and snow are the bucket ending at precip_hour, which contains the ETA.
+    assert s.precip_end == T0 + timedelta(hours=precip_hour)
 
 
 def test_outside_horizon_returns_none() -> None:

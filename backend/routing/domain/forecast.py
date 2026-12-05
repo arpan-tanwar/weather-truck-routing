@@ -52,7 +52,8 @@ class HourlyForecast:
 
 @dataclass(frozen=True)
 class ForecastSample:
-    valid_time: datetime
+    valid_time: datetime  # hour of the instantaneous values (wind, gusts, temperature)
+    precip_end: datetime  # rain and snow are totals over the hour ending here
     wind_mph: float
     gust_mph: float | None
     rain_in_hr: float
@@ -80,6 +81,7 @@ def sample_at(forecast: HourlyForecast, when: datetime) -> ForecastSample | None
         return None
     return ForecastSample(
         valid_time=datetime.fromtimestamp(forecast.times[i_inst], tz=UTC),
+        precip_end=datetime.fromtimestamp(forecast.times[i_acc], tz=UTC),
         wind_mph=wind,
         gust_mph=forecast.gust_mph[i_inst],
         rain_in_hr=rain,
