@@ -7,7 +7,7 @@ import math
 
 import pytest
 
-from routing.domain.corridor import build_corridor_grid, corridor_buffer_km
+from routing.domain.corridor import MARGIN_STEPS, build_corridor_grid, corridor_buffer_km
 from routing.domain.geo import LonLat, SegmentIndex, bearing_deg, haversine_m
 from routing.domain.routes import (
     MIN_UNIQUE_M,
@@ -252,12 +252,37 @@ class TestCorridor:
         grid = build_corridor_grid(lines, max_points=200)
         assert 0 < len(grid.points) <= 200
         index = SegmentIndex(lines)
+        step_km = max(grid.lat_step_deg, grid.lon_step_deg * math.cos(math.radians(35))) * 111.195
+        reach_m = (grid.buffer_km + MARGIN_STEPS * step_km) * 1000 + 1
         for p in grid.points:
-            assert index.distance_m(p, grid.buffer_km * 1000 + 1) <= grid.buffer_km * 1000 + 1
+            assert index.distance_m(p, reach_m) <= reach_m
+
+    def test_every_cell_inside_the_buffer_has_its_corners(self) -> None:
+        """The margin ring lets the browser interpolate up to the corridor edge: for
+        points on the buffer's edge the four surrounding grid nodes all exist."""
+        line = straight_line(end_lon=-98.5)
+        grid = build_corridor_grid([line], max_points=250)
+        nodes = {(round(lon, 4), round(lat, 4)) for lon, lat in grid.points}
+        edge_lat = 35 + grid.buffer_km / 111.195 * 0.98
+        for lon in (-99.73, -99.41, -99.02):
+            for lat in (edge_lat, 2 * 35 - edge_lat):
+                x0 = math.floor(lon / grid.lon_step_deg) * grid.lon_step_deg
+                y0 = math.floor(lat / grid.lat_step_deg) * grid.lat_step_deg
+                for dx in (0, grid.lon_step_deg):
+                    for dy in (0, grid.lat_step_deg):
+                        assert (round(x0 + dx, 4), round(y0 + dy, 4)) in nodes
+
+    def test_short_trips_get_a_finer_grid(self) -> None:
+        short = build_corridor_grid([straight_line(end_lon=-99.4)], max_points=250)  # ~55 km
+        long = build_corridor_grid([straight_line()], max_points=250)  # ~455 km
+        assert short.lat_step_deg == pytest.approx(0.05)
+        assert long.lat_step_deg >= 0.1
+        assert len(short.points) <= 250
 
     def test_nodes_sit_on_the_checkpoint_lattice(self) -> None:
         lines = [straight_line(), bowed(0.5).coords]
         grid = build_corridor_grid(lines, max_points=120)
+        assert grid.lat_step_deg >= 0.1  # 0.05° only when the budget allows it
         for step in (grid.lon_step_deg, grid.lat_step_deg):
             assert round(step / 0.1, 6).is_integer()
         for lon, lat in grid.points:

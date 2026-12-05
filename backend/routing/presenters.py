@@ -7,7 +7,7 @@ from typing import Any
 
 from .domain.geo import simplify
 from .domain.risk import RiskLevel, thresholds_as_dict
-from .domain.scoring import Recommendation, RouteScore
+from .domain.scoring import Comparison, Recommendation, RouteScore
 from .domain.units import meters_to_miles
 from .planner import (
     AssessedCheckpoint,
@@ -187,10 +187,29 @@ def recommendation_summary(analysis: IntervalAnalysis) -> str:
     extra_s = winner.duration_s - fastest.duration_s
     if fastest.route_id == rec.route_id or round(extra_s) <= 0:
         return f"Route {rec.route_id} is both the lowest-risk and the fastest option."
+    versus = next((c for c in rec.comparisons if c.other_route_id == fastest.route_id), None)
+    why = f" {decisive_clause(versus)}" if versus and versus.criterion in RISK_CRITERIA else ""
     return (
-        f"Route {rec.route_id} has the least weather risk. It takes "
+        f"Route {rec.route_id} has the least weather risk.{why} It takes "
         f"{_fmt('duration_s', extra_s)} longer than the fastest route ({fastest.route_id}), "
         "and the risk rules rank safety before time."
+    )
+
+
+def decisive_clause(comp: Comparison) -> str:
+    """The values that decided between the winner and ``comp``'s route, as a sentence."""
+    w = _fmt(comp.criterion or "", comp.winner_value)
+    o = _fmt(comp.criterion or "", comp.other_value)
+    other = f"Route {comp.other_route_id}"
+    if comp.criterion == "no_travel_miles":
+        return f"It has {w} of No Travel conditions vs {o} on {other}."
+    if comp.criterion == "severe_miles":
+        return f"It has {w} of Severe conditions vs {o} on {other}."
+    if comp.criterion == "high_miles":
+        return f"Severe miles are equal; it has {w} of High conditions vs {o} on {other}."
+    return (
+        f"Severe and High miles are equal, so average risk decides: {w} vs {o} on {other} "
+        "(0 = all Low, 4 = all No Travel), and even a small difference counts."
     )
 
 

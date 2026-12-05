@@ -297,6 +297,27 @@ class TestHeatmap:
         assert max(max(row) for row in data["risk"]) == 3  # load-escalated wind band
         assert data["spacing_km"] > 0
 
+    @pytest.mark.parametrize(("hours_ago", "ok"), [(1, True), (5.9, True), (6.1, False)])
+    def test_departure_from_an_earlier_plan(
+        self, api: Client, mocked: Any, hours_ago: float, ok: bool
+    ) -> None:
+        """Retrying the heatmap of a 'leave now' plan an hour later must still work."""
+        departure = datetime.now(UTC) - timedelta(hours=hours_ago)
+        res = post(
+            api,
+            HEATMAP,
+            {
+                "lines": [[list(p) for p in through(ORIGIN, DEST, steps=10)]],
+                "departure": departure.isoformat(),
+                "load_weight_lb": 42_000,
+            },
+        )
+        if ok:
+            assert res.status_code == 200, res.content
+        else:
+            assert res.status_code == 400
+            assert "past" in res.json()["departure"][0]
+
     @pytest.mark.parametrize(
         "lines",
         [[], [[[0, 0]]], [[[0, 0], [200, 0]]], [[[0, 0], [1, 1]]] * 4],

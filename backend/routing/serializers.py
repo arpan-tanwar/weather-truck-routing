@@ -13,6 +13,9 @@ from .services.geocoding import in_north_america
 
 MAX_LOAD_LB = 100_000
 DEPARTURE_PAST_GRACE = timedelta(minutes=15)
+# The heatmap is requested for a plan's departure, possibly long after the plan
+# was made ("leave now", then Retry an hour later), so it accepts older ones.
+HEATMAP_PAST_GRACE = timedelta(hours=6)
 MAX_DEPARTURE_AHEAD = timedelta(days=10)
 MAX_LINE_POINTS = 3_000
 
@@ -55,11 +58,13 @@ class LocationField(serializers.Field):
         return value
 
 
-def validate_departure(value: datetime, now: datetime | None = None) -> datetime:
+def validate_departure(
+    value: datetime, now: datetime | None = None, past_grace: timedelta = DEPARTURE_PAST_GRACE
+) -> datetime:
     now = now or datetime.now(UTC)
     if value.tzinfo is None:
         value = value.replace(tzinfo=UTC)
-    if value < now - DEPARTURE_PAST_GRACE:
+    if value < now - past_grace:
         raise serializers.ValidationError("Departure time is in the past.")
     if value > now + MAX_DEPARTURE_AHEAD:
         raise serializers.ValidationError(
@@ -139,7 +144,7 @@ class HeatmapRequestSerializer(serializers.Serializer):
     scenario = StormSerializer(required=False, allow_null=True, default=None)
 
     def validate_departure(self, value: datetime) -> datetime:
-        return validate_departure(value)
+        return validate_departure(value, past_grace=HEATMAP_PAST_GRACE)
 
 
 class GeocodeQuerySerializer(serializers.Serializer):

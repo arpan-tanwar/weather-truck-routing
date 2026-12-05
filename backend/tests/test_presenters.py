@@ -51,8 +51,23 @@ L, M, H, S, N = (
         ),
         (
             [("A", 4, [L, S]), ("B", 5.5, [L, L])],
-            "Route B has the least weather risk. It takes 1h 30m longer than the fastest "
+            "Route B has the least weather risk. It has 0.0 mi of Severe conditions vs "
+            "10.0 mi on Route A. It takes 1h 30m longer than the fastest route (A), and the "
+            "risk rules rank safety before time.",
+        ),
+        (
+            [("A", 4, [L, H]), ("B", 5, [L, L])],
+            "Route B has the least weather risk. Severe miles are equal; it has 0.0 mi of "
+            "High conditions vs 10.0 mi on Route A. It takes 1h 00m longer than the fastest "
             "route (A), and the risk rules rank safety before time.",
+        ),
+        (
+            # The reviewer's 'flip': B wins on a tiny average-risk difference.
+            [("A", 4, [L] * 49 + [M]), ("B", 4.5, [L] * 50)],
+            "Route B has the least weather risk. Severe and High miles are equal, so average "
+            "risk decides: 0.00 vs 0.02 on Route A (0 = all Low, 4 = all No Travel), and even "
+            "a small difference counts. It takes 0h 30m longer than the fastest route (A), "
+            "and the risk rules rank safety before time.",
         ),
         (
             [("A", 4, [L, L]), ("B", 5, [L, H])],
