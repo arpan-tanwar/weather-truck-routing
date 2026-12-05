@@ -1,6 +1,15 @@
 import { describe, expect, it, vi } from 'vitest'
 import { DEPARTURE, THRESHOLDS, makeCheckpoints, makeHeatmap } from '../test/fixtures'
-import { formatDuration, formatMiles, formatRate, nextHour, toDateTimeLocal } from './format'
+import type { RouteStop } from '../api/types'
+import {
+  formatDayClockZone,
+  formatDuration,
+  formatMiles,
+  formatRate,
+  localTimeZoneLabel,
+  nextHour,
+  toDateTimeLocal,
+} from './format'
 import { hourScores, nodeScore } from './heatmap'
 import { createHourStore } from './hourStore'
 import { continuousScore, LEVELS, levelFromScore, levelInfo } from './risk'
@@ -115,6 +124,52 @@ describe('timeline', () => {
     // 0.5 h → mile 25 (origin stretch, Low); 1.5 h → mile 75 (mile-50 stretch ends at 75,
     // High); 2.6 h → mile 130 (past the mile-100 stretch, destination's Low); 5 h → arrived.
     expect(riskRibbon(cps, times)).toEqual([null, 'low', 'high', 'low', null])
+  })
+
+  describe('with an hours-of-service rest', () => {
+    // A 2 h rest at mile 75 (1.5 h of driving): later checkpoints arrive 2 h later.
+    const H = 3_600_000
+    const rest: RouteStop = {
+      kind: 'rest',
+      mile: 75,
+      lon: -98.5,
+      lat: 35,
+      start: new Date(t0 + 1.5 * H).toISOString(),
+      end: new Date(t0 + 3.5 * H).toISOString(),
+    }
+    const shifted = cps.map((c) =>
+      c.mile > 75 ? { ...c, eta: new Date(Date.parse(c.eta) + 2 * H).toISOString() } : c,
+    )
+
+    it('keeps the truck parked during the rest', () => {
+      for (const h of [1.5, 2, 3.4]) {
+        const p = positionAt(shifted, t0 + h * H, [rest])
+        expect(p?.status).toBe('resting')
+        expect(p?.mile).toBe(75)
+        expect(p?.stop).toBe(rest)
+        expect(p?.level).toBeNull()
+      }
+    })
+
+    it('moves in driving time around the rest, not smeared across it', () => {
+      expect(positionAt(shifted, t0 + 1.2 * H, [rest])?.mile).toBeCloseTo(60)
+      // 15 min of driving after the rest → mile 87.5 (without the stop: ~mile 66).
+      expect(positionAt(shifted, t0 + 3.75 * H, [rest])?.mile).toBeCloseTo(87.5)
+    })
+
+    it('marks rest hours on the ribbon', () => {
+      const times = [1, 2.5, 4].map((h) => new Date(t0 + h * H).toISOString())
+      expect(riskRibbon(shifted, times, [rest])).toEqual(['high', 'rest', 'severe'])
+    })
+  })
+})
+
+describe('time zone labels', () => {
+  it('labels times with the browser zone abbreviation', () => {
+    const zone = localTimeZoneLabel(DEPARTURE)
+    expect(zone).not.toBe('')
+    expect(formatDayClockZone(DEPARTURE).endsWith(zone)).toBe(true)
+    expect(localTimeZoneLabel('not a date')).toBe(localTimeZoneLabel())
   })
 })
 

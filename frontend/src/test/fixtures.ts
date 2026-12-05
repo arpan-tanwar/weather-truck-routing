@@ -3,6 +3,7 @@ import type {
   HeatmapResponse,
   LevelSlug,
   PlanResponse,
+  RouteStop,
   RouteSummary,
   Thresholds,
 } from '../api/types'
@@ -83,7 +84,9 @@ export function makePlan(): PlanResponse {
     source: (i === 0 ? 'primary' : 'via') as 'primary' | 'via',
     tags: i === 0 ? ['fastest', 'shortest'] : [],
     distance_mi: 200 + i * 10,
+    drive_s: (4 + i * 0.5) * 3600,
     duration_s: (4 + i * 0.5) * 3600,
+    stops: [] as RouteStop[],
     geometry: [
       [-100, 35],
       [-96, 35 + i * 0.1],
@@ -137,6 +140,7 @@ export function makePlan(): PlanResponse {
       departure: DEPARTURE,
       load_weight_lb: 34000,
       intervals_miles: [10, 25, 50],
+      hours_of_service: true,
     },
     routes,
     analyses: { '10': analysis(10), '25': analysis(25), '50': analysis(50) },

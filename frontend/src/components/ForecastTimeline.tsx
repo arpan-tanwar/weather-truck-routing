@@ -1,6 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
-import type { Checkpoint } from '../api/types'
-import { formatDayClock } from '../lib/format'
+import type { Checkpoint, RouteStop } from '../api/types'
+import { formatDayClockZone, formatDuration } from '../lib/format'
 import { hourStore, useHour } from '../lib/hourStore'
 import { levelInfo, METRICS, type HeatMetric } from '../lib/risk'
 import { positionAt, riskRibbon } from '../lib/timeline'
@@ -20,7 +20,11 @@ interface Props {
   heatMessage?: string | null
   onRetryHeat?: () => void
   routeId: string
+  /** Hours-of-service stops of the selected route. */
+  stops?: RouteStop[]
 }
+
+const NO_STOPS: RouteStop[] = []
 
 function hourTimes(departure: string): string[] {
   const base = new Date(departure)
@@ -30,32 +34,47 @@ function hourTimes(departure: string): string[] {
   )
 }
 
+function statusText(pos: ReturnType<typeof positionAt>, routeId: string): string {
+  if (pos?.status === 'resting' && pos.stop) {
+    const what = pos.stop.kind === 'rest' ? 'Off-duty rest' : 'Break'
+    const length = formatDuration((Date.parse(pos.stop.end) - Date.parse(pos.stop.start)) / 1000)
+    return `Route ${routeId}: ${what} (${length}) at mile ${Math.round(pos.mile)}`
+  }
+  if (pos?.status === 'enroute') {
+    const levelText = pos.level ? `, ${levelInfo(pos.level).label} risk` : ''
+    return `Route ${routeId} truck near mile ${Math.round(pos.mile)}${levelText}`
+  }
+  if (pos?.status === 'arrived') return `Route ${routeId} has arrived`
+  return 'Departure hour'
+}
+
 function Readout({
   times,
   checkpoints,
   routeId,
+  stops,
 }: {
   times: string[]
   checkpoints: Checkpoint[]
   routeId: string
+  stops: RouteStop[]
 }) {
   const hour = useHour()
   const iso = times[hour] ?? times[0] ?? ''
-  const pos = useMemo(() => positionAt(checkpoints, Date.parse(iso)), [checkpoints, iso])
-  const levelText = pos?.level ? `, ${levelInfo(pos.level).label} risk` : ''
-  const status =
-    pos?.status === 'enroute'
-      ? `Route ${routeId} truck near mile ${Math.round(pos.mile)}${levelText}`
-      : pos?.status === 'arrived'
-        ? `Route ${routeId} has arrived`
-        : 'Departure hour'
+  const pos = useMemo(
+    () => positionAt(checkpoints, Date.parse(iso), stops),
+    [checkpoints, iso, stops],
+  )
+  const status = statusText(pos, routeId)
   return (
     <div className="timeline-readout" aria-live="off">
       <span className="readout-time" data-testid="timeline-time">
-        {formatDayClock(iso)}
+        {formatDayClockZone(iso)}
       </span>
       <span className="readout-offset">+{hour} h</span>
-      <span className="readout-status">{status}</span>
+      <span className="readout-status" data-testid="timeline-status">
+        {status}
+      </span>
     </div>
   )
 }
@@ -71,11 +90,14 @@ function ForecastTimelineImpl({
   heatMessage,
   onRetryHeat,
   routeId,
+  stops = NO_STOPS,
 }: Props) {
   const times = useMemo(() => hourTimes(departure), [departure])
-  const ribbon = useMemo(() => riskRibbon(checkpoints, times), [checkpoints, times])
+  const ribbon = useMemo(() => riskRibbon(checkpoints, times, stops), [checkpoints, times, stops])
   const hour = useHour()
   const [playing, setPlaying] = useState(false)
+  // Phones: layer controls fold away so the timeline leaves room for the map.
+  const [expanded, setExpanded] = useState(false)
   const raf = useRef<number | null>(null)
 
   useEffect(() => {
@@ -107,7 +129,7 @@ function ForecastTimelineImpl({
   const arrivalHour = ribbon.findLastIndex((l) => l !== null)
 
   return (
-    <section className="timeline" aria-label="Forecast timeline">
+    <section className="timeline" aria-label="Forecast timeline" data-expanded={expanded}>
       <div className="timeline-top">
         <button
           type="button"
@@ -127,8 +149,17 @@ function ForecastTimelineImpl({
             </svg>
           )}
         </button>
-        <Readout times={times} checkpoints={checkpoints} routeId={routeId} />
-        <div className="timeline-controls">
+        <Readout times={times} checkpoints={checkpoints} routeId={routeId} stops={stops} />
+        <button
+          type="button"
+          className="timeline-more"
+          aria-expanded={expanded}
+          aria-controls="timeline-controls"
+          onClick={() => setExpanded((v) => !v)}
+        >
+          Layers
+        </button>
+        <div className="timeline-controls" id="timeline-controls">
           <div className="segmented segmented-small" role="radiogroup" aria-label="Heatmap layer">
             {METRICS.map((m) => (
               <button
@@ -176,7 +207,7 @@ function ForecastTimelineImpl({
           step={1}
           value={hour}
           aria-label="Forecast hour after departure"
-          aria-valuetext={`${hour} hours after departure, ${formatDayClock(times[hour] ?? times[0] ?? '')}`}
+          aria-valuetext={`${hour} hours after departure, ${formatDayClockZone(times[hour] ?? times[0] ?? '')}`}
           data-testid="hour-slider"
           onChange={(e) => {
             setPlaying(false)

@@ -4,7 +4,7 @@ import { useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import type { Place } from '../api/types'
 import { hourStore } from '../lib/hourStore'
-import { makeCheckpoints, makePlan } from '../test/fixtures'
+import { DEPARTURE, makeCheckpoints, makePlan } from '../test/fixtures'
 import { CheckpointList } from './CheckpointList'
 import { ForecastTimeline } from './ForecastTimeline'
 import { Legend } from './Legend'
@@ -65,8 +65,70 @@ describe('TripForm', () => {
     if ('departure' in input)
       fireEvent.change(screen.getByLabelText('Departure'), { target: { value: input.departure } })
     await userEvent.click(screen.getByRole('button', { name: 'Plan routes' }))
-    expect(screen.getByRole('alert')).toHaveTextContent(message)
+    expect(screen.getByRole('alert')).toHaveTextContent('Fix the highlighted field')
+    expect(screen.getByText(message)).toHaveClass('field-error')
     expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('shows every invalid field at once and focuses the first', async () => {
+    const onSubmit = vi.fn()
+    render(<TripForm busy={false} onSubmit={onSubmit} now={() => NOW} />)
+    fireEvent.change(screen.getByLabelText('Load weight'), { target: { value: '-1' } })
+    fireEvent.change(screen.getByLabelText('Departure'), {
+      target: { value: '2029-12-31T09:00' },
+    })
+    await userEvent.click(screen.getByRole('button', { name: 'Plan routes' }))
+    expect(screen.getByRole('alert')).toHaveTextContent('Fix the 4 highlighted fields')
+    for (const text of [
+      'Enter where the trip starts.',
+      'Enter where the trip ends.',
+      'Departure is in the past. Pick a later time.',
+      'Enter a load weight between 0 and 100,000 lb.',
+    ])
+      expect(screen.getByText(text)).toBeInTheDocument()
+    const from = screen.getByRole('combobox', { name: 'From' })
+    expect(from).toHaveAttribute('aria-invalid', 'true')
+    expect(from).toHaveFocus()
+    expect(screen.getByLabelText('Departure')).toHaveAttribute('aria-invalid', 'true')
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['typed twice', 'Dallas, TX', 'dallas,  tx'],
+    ['picked twice', null, null],
+  ])('rejects the same place %s', async (_label, fromText, toText) => {
+    const onSubmit = vi.fn()
+    const dallas = { label: 'Dallas, Texas', name: 'Dallas', lat: 32.7767, lon: -96.797 }
+    const search = vi.fn().mockResolvedValue([dallas])
+    render(<TripForm busy={false} onSubmit={onSubmit} now={() => NOW} search={search} />)
+    for (const [field, text] of [
+      ['From', fromText],
+      ['To', toText],
+    ] as const) {
+      const input = screen.getByRole('combobox', { name: field })
+      if (text) {
+        fireEvent.change(input, { target: { value: text } })
+      } else {
+        await userEvent.type(input, 'Dallas')
+        await userEvent.click(await screen.findByRole('option', { name: /Dallas/ }))
+      }
+    }
+    await userEvent.click(screen.getByRole('button', { name: 'Plan routes' }))
+    expect(screen.getByText(/Origin and destination are the same place/)).toBeInTheDocument()
+    expect(screen.getByRole('combobox', { name: 'To' })).toHaveAttribute('aria-invalid', 'true')
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('sends the hours-of-service choice and labels the departure time zone', async () => {
+    const onSubmit = vi.fn()
+    render(<TripForm busy={false} onSubmit={onSubmit} now={() => NOW} />)
+    expect(screen.getByTestId('departure-zone')).toHaveTextContent(/^Your local time \(.+\)$/)
+    await userEvent.click(screen.getByRole('button', { name: 'Try Dallas to Denver' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Plan routes' }))
+    expect(onSubmit.mock.calls[0]?.[0].hours_of_service).toBe(true)
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Hours-of-service rest stops' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Plan routes' }))
+    expect(onSubmit.mock.calls[1]?.[0].hours_of_service).toBe(false)
   })
 
   it('explains the load rules at the 30,000 and 40,000 lb boundaries', () => {
@@ -164,6 +226,34 @@ describe('Results', () => {
     ])
     expect(within(cards[0] as HTMLElement).getByText('Recommended')).toBeInTheDocument()
     expect(within(cards[2] as HTMLElement).getByText('25.0 mi')).toBeInTheDocument()
+  })
+
+  it('shows trip time with hours-of-service stops on the card', () => {
+    const withStops = makePlan()
+    const a = withStops.routes[0]
+    if (!a) throw new Error('fixture has routes')
+    a.drive_s = 12 * 3600
+    a.duration_s = 22.5 * 3600
+    a.stops = [
+      { kind: 'break', mile: 400, lon: -98, lat: 35, start: DEPARTURE, end: DEPARTURE },
+      { kind: 'rest', mile: 550, lon: -97, lat: 35, start: DEPARTURE, end: DEPARTURE },
+    ]
+    render(
+      <Results
+        plan={withStops}
+        interval={25}
+        onIntervalChange={vi.fn()}
+        selectedRouteId="A"
+        onSelectRoute={vi.fn()}
+        onFocusCheckpoint={vi.fn()}
+      />,
+    )
+    const card = screen.getByTestId('route-card-A')
+    expect(within(card).getByText('Trip time')).toBeInTheDocument()
+    expect(within(card).getByTestId('route-stops-A')).toHaveTextContent(
+      '12h 00m driving + 1 break and 1 10-h rest (hours of service)',
+    )
+    expect(within(screen.getByTestId('route-card-B')).getByText('Drive time')).toBeInTheDocument()
   })
 
   it('switches interval and selects routes', async () => {
@@ -308,6 +398,46 @@ describe('ForecastTimeline', () => {
     expect(cells).toHaveLength(49)
     expect((cells[2] as HTMLElement).dataset.level).toBe('severe')
     expect((cells[10] as HTMLElement).dataset.level).toBe('none')
+  })
+
+  it('shows a parked truck during an hours-of-service rest', () => {
+    act(() => hourStore.set(0))
+    const start = Date.parse(plan.request.departure) + 1.5 * 3_600_000
+    render(
+      <ForecastTimeline
+        departure={plan.request.departure}
+        checkpoints={checkpoints}
+        metric="risk"
+        onMetricChange={vi.fn()}
+        heatVisible
+        onHeatVisibleChange={vi.fn()}
+        heatStatus="success"
+        routeId="A"
+        stops={[
+          {
+            kind: 'rest',
+            mile: 75,
+            lon: -98.5,
+            lat: 35,
+            start: new Date(start).toISOString(),
+            end: new Date(start + 10 * 3_600_000).toISOString(),
+          },
+        ]}
+      />,
+    )
+    fireEvent.change(screen.getByTestId('hour-slider'), { target: { value: '2' } })
+    expect(screen.getByTestId('timeline-status')).toHaveTextContent(
+      'Route A: Off-duty rest (10h 00m) at mile 75',
+    )
+  })
+
+  it('folds the layer controls behind a Layers button (compact on phones)', async () => {
+    const { container } = renderTimeline()
+    const section = container.querySelector('.timeline') as HTMLElement
+    expect(section.dataset.expanded).toBe('false')
+    await userEvent.click(screen.getByRole('button', { name: 'Layers' }))
+    expect(section.dataset.expanded).toBe('true')
+    expect(screen.getByRole('button', { name: 'Layers' })).toHaveAttribute('aria-expanded', 'true')
   })
 
   it('switches heatmap metric', async () => {

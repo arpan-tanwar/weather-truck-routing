@@ -1,6 +1,6 @@
 import { memo, useState } from 'react'
 import type { Checkpoint, RouteOption, RouteSummary } from '../api/types'
-import { formatDayClock, formatDuration, formatMiles } from '../lib/format'
+import { formatDayClockZone, formatDuration, formatMiles } from '../lib/format'
 import { routeColor } from '../lib/routes'
 import { CheckpointList } from './CheckpointList'
 import { RiskBar } from './RiskBar'
@@ -14,6 +14,17 @@ interface Props {
   recommended: boolean
   onSelect: (id: string) => void
   onFocusCheckpoint: (cp: Checkpoint) => void
+}
+
+/** "14h 17m driving + 1 break and 1 10-h rest (hours of service)". */
+function stopsNote(route: RouteOption): string {
+  const breaks = route.stops.filter((s) => s.kind === 'break').length
+  const rests = route.stops.filter((s) => s.kind === 'rest').length
+  const parts = [
+    breaks ? `${breaks} break${breaks > 1 ? 's' : ''}` : '',
+    rests ? `${rests} 10-h rest${rests > 1 ? 's' : ''}` : '',
+  ].filter(Boolean)
+  return `${formatDuration(route.drive_s)} driving + ${parts.join(' and ')} (hours of service)`
 }
 
 function RouteCardImpl({
@@ -70,14 +81,20 @@ function RouteCardImpl({
           <dd>{formatMiles(summary.distance_mi)}</dd>
         </div>
         <div>
-          <dt>Drive time</dt>
+          <dt>{route.stops.length ? 'Trip time' : 'Drive time'}</dt>
           <dd>{formatDuration(summary.duration_s)}</dd>
         </div>
         <div>
           <dt>Arrives</dt>
-          <dd>{formatDayClock(arrival)}</dd>
+          <dd>{formatDayClockZone(arrival)}</dd>
         </div>
       </dl>
+
+      {route.stops.length > 0 && (
+        <p className="route-stops-note" data-testid={`route-stops-${route.id}`}>
+          {stopsNote(route)}
+        </p>
+      )}
 
       <RiskBar miles={m} />
 

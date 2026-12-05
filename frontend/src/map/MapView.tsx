@@ -3,7 +3,8 @@ import type { GeoJSONSource, ImageSource, Map as MlMap, MapLayerMouseEvent } fro
 import 'maplibre-gl/dist/maplibre-gl.css'
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
-import type { Checkpoint, HeatmapResponse, PlanResponse } from '../api/types'
+import type { Checkpoint, HeatmapResponse, PlanResponse, RouteStop } from '../api/types'
+import { formatDayClockZone, formatDuration } from '../lib/format'
 import { hourScores } from '../lib/heatmap'
 import { buildRaster, colorLut, renderRaster, sampleScore, type Raster } from '../lib/heatRaster'
 import { hourStore } from '../lib/hourStore'
@@ -20,6 +21,7 @@ import {
   tintBasemap,
   type Theme,
 } from './layers'
+import { fitPadding, type Box } from './fitPadding'
 import { checkpointPopup } from './popup'
 
 export interface FocusRequest {
@@ -37,7 +39,28 @@ interface Props {
   heatVisible: boolean
   theme: Theme
   focus: FocusRequest | null
+  /** Hours-of-service stops of the selected route. */
+  stops: RouteStop[]
 }
+
+/** Everything drawn over the map that a fitted trip must stay clear of. */
+const OVERLAY_SELECTOR = [
+  '.panel',
+  '.legend',
+  '.timeline',
+  '.sim-banner[data-compact="true"]',
+  '.maplibregl-ctrl-top-right',
+].join(', ')
+
+function overlayBoxes(): HTMLElement[] {
+  return Array.from(document.querySelectorAll<HTMLElement>(OVERLAY_SELECTOR)).filter(
+    // On phones the planner is a sheet below the map that only covers it while
+    // scrolled; it floats over the map only in the wide layout.
+    (el) => !el.classList.contains('panel') || getComputedStyle(el).position === 'absolute',
+  )
+}
+
+const toBox = (r: DOMRect): Box => ({ top: r.top, left: r.left, right: r.right, bottom: r.bottom })
 
 /** Debug hooks used by the end-to-end tests to verify scrubbing behaviour. */
 interface MapDebug {
@@ -51,6 +74,8 @@ interface MapDebug {
   heatSize?: [number, number]
   /** Interpolated 0–5 score at a point for the shown hour (what the colour encodes). */
   heatSample?: (lon: number, lat: number) => number
+  /** Camera padding used by the last trip fit (tests check endpoints stay visible). */
+  fitPadding?: { top: number; bottom: number; left: number; right: number }
 }
 
 declare global {
@@ -78,6 +103,19 @@ function truckElement(): HTMLDivElement {
   return el
 }
 
+function stopElement(stop: RouteStop): HTMLDivElement {
+  const el = document.createElement('div')
+  el.className = `stop-marker stop-${stop.kind}`
+  el.dataset.testid = 'stop-marker'
+  const length = formatDuration((Date.parse(stop.end) - Date.parse(stop.start)) / 1000)
+  el.title = `${stop.kind === 'rest' ? 'Off-duty rest' : 'Break'} (${length}), mile ${Math.round(
+    stop.mile,
+  )}, ${formatDayClockZone(stop.start)} to ${formatDayClockZone(stop.end)}`
+  el.setAttribute('aria-label', el.title)
+  el.textContent = stop.kind === 'rest' ? 'Z' : 'B'
+  return el
+}
+
 function endpointElement(kind: 'origin' | 'destination'): HTMLDivElement {
   const el = document.createElement('div')
   el.className = `endpoint-marker endpoint-${kind}`
@@ -95,12 +133,17 @@ function MapViewImpl({
   heatVisible,
   theme,
   focus,
+  stops,
 }: Props) {
   const container = useRef<HTMLDivElement>(null)
   const mapRef = useRef<MlMap | null>(null)
   const popupRef = useRef<maplibregl.Popup | null>(null)
   const truckRef = useRef<maplibregl.Marker | null>(null)
   const endpointsRef = useRef<maplibregl.Marker[]>([])
+  const stopMarkersRef = useRef<maplibregl.Marker[]>([])
+  // Set once the user pans/zooms (or focuses a checkpoint) after a trip was fitted,
+  // so later overlay resizes do not yank the camera back.
+  const userMovedRef = useRef(false)
   const [styleVersion, setStyleVersion] = useState(0)
   const themeRef = useRef(theme)
   const openPopupRef = useRef<(cp: Checkpoint) => void>(() => undefined)
@@ -124,6 +167,9 @@ function MapViewImpl({
     })
     mapRef.current = map
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right')
+    map.on('movestart', (e: { originalEvent?: unknown }) => {
+      if (e.originalEvent) userMovedRef.current = true
+    })
     window.__wtr = { map, heatUpdates: 0, lastHeatHour: -1, lastHeatPixels: 0 }
 
     map.on('style.load', () => {
@@ -207,18 +253,46 @@ function MapViewImpl({
     ]
     const bounds = new maplibregl.LngLatBounds()
     for (const r of plan.routes) for (const c of r.geometry) bounds.extend(c)
-    const wide = window.matchMedia('(min-width: 900px)').matches
-    // The timeline card floats over the bottom of the map; keep the routes clear of it.
-    const timeline = map.getContainer().closest('.map-area')?.querySelector('.timeline')
-    const covered = timeline ? timeline.getBoundingClientRect().height + 40 : 0
-    map.fitBounds(bounds, {
-      padding: wide
-        ? { top: 110, bottom: Math.max(200, covered), left: 480, right: 70 }
-        : { top: 48, bottom: Math.max(215, covered), left: 30, right: 30 },
-      duration: 900,
-      maxZoom: 10,
+    userMovedRef.current = false
+    const fit = (duration: number) => {
+      const padding = fitPadding(
+        toBox(map.getContainer().getBoundingClientRect()),
+        overlayBoxes().map((el) => toBox(el.getBoundingClientRect())),
+      )
+      if (window.__wtr) window.__wtr.fitPadding = padding
+      map.fitBounds(bounds, { padding, duration, maxZoom: 10 })
+    }
+    fit(900)
+    // Overlays change size after the fit (the legend gains the heat scale, the
+    // timeline a status line, the window rotates): refit until the user takes over.
+    let frame: number | null = null
+    const observer = new ResizeObserver(() => {
+      if (userMovedRef.current || frame !== null) return
+      frame = requestAnimationFrame(() => {
+        frame = null
+        fit(300)
+      })
     })
+    observer.observe(map.getContainer())
+    for (const el of overlayBoxes()) observer.observe(el)
+    return () => {
+      observer.disconnect()
+      if (frame !== null) cancelAnimationFrame(frame)
+    }
   }, [plan])
+
+  // ---- hours-of-service stops of the selected route -----------------------------
+  useEffect(() => {
+    const map = mapRef.current
+    for (const m of stopMarkersRef.current) m.remove()
+    stopMarkersRef.current = []
+    if (!map) return
+    stopMarkersRef.current = stops.map((stop) =>
+      new maplibregl.Marker({ element: stopElement(stop) })
+        .setLngLat([stop.lon, stop.lat])
+        .addTo(map),
+    )
+  }, [stops])
 
   // ---- heatmap: interpolate once per trip, repaint one image per hour ----------
   const corridor = plan?.corridor
@@ -298,7 +372,7 @@ function MapViewImpl({
     const update = () => {
       frame = null
       const t = base.getTime() + hourStore.get() * 3_600_000
-      const pos = positionAt(checkpoints, Math.max(t, Date.parse(departure)))
+      const pos = positionAt(checkpoints, Math.max(t, Date.parse(departure)), stops)
       if (!pos) return
       marker.setLngLat([pos.lon, pos.lat])
       if (!marker.getElement().isConnected) marker.addTo(map)
@@ -317,13 +391,14 @@ function MapViewImpl({
       if (frame !== null) cancelAnimationFrame(frame)
       marker.remove()
     }
-  }, [checkpoints, departure, selectedRouteId])
+  }, [checkpoints, departure, selectedRouteId, stops])
 
   // ---- focus a checkpoint from the list ----------------------------------------
   useEffect(() => {
     const map = mapRef.current
     if (!map || !focus) return
     const cp = focus.checkpoint
+    userMovedRef.current = true
     map.easeTo({ center: [cp.lon, cp.lat], zoom: Math.max(map.getZoom(), 7), duration: 600 })
     openPopupRef.current(cp)
   }, [focus])

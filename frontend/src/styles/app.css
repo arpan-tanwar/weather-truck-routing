@@ -453,6 +453,41 @@ input[type='number'] {
   font-weight: 500;
 }
 
+.field-error {
+  margin: 4px 0 0;
+  color: var(--risk-severe);
+  font-size: 0.8rem;
+  font-weight: 500;
+  line-height: 1.3;
+}
+
+.field-note {
+  margin: 4px 0 0;
+  color: var(--text-faint);
+  font-size: 0.76rem;
+}
+
+.text-input[aria-invalid='true'] {
+  border-color: var(--risk-severe);
+}
+
+.hos-toggle {
+  margin-top: 2px;
+  color: var(--text);
+}
+
+.checkpoint-zone {
+  margin: 6px 0 4px;
+  color: var(--text-faint);
+  font-size: 0.76rem;
+}
+
+.route-stops-note {
+  margin: -4px 0 8px;
+  color: var(--text-muted);
+  font-size: 0.8rem;
+}
+
 .form-actions {
   display: flex;
   align-items: center;
@@ -1237,6 +1272,11 @@ input[type='number'] {
   gap: 12px;
 }
 
+/* Only phones fold the layer controls away (see the max-width: 899px block). */
+.timeline-more {
+  display: none;
+}
+
 .toggle {
   display: inline-flex;
   align-items: center;
@@ -1282,6 +1322,11 @@ input[type='number'] {
 
 .ribbon-cell[data-level='low'] {
   opacity: 0.75;
+}
+
+/* Hours-of-service break or rest: the truck is parked, not exposed on the road. */
+.ribbon-cell[data-level='rest'] {
+  background: repeating-linear-gradient(135deg, var(--line-strong) 0 2px, transparent 2px 4px);
 }
 
 .ribbon-cell[data-arrival] {
@@ -1422,6 +1467,27 @@ input[type='number'] {
 
 .endpoint-destination {
   background: var(--accent);
+}
+
+/* Hours-of-service stop on the selected route: Z = 10 h rest, B = 30 min break. */
+.stop-marker {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  border: 2px solid var(--panel-solid);
+  background: var(--text-muted);
+  color: var(--panel-solid);
+  font-family: var(--font-display);
+  font-size: 0.66rem;
+  font-weight: 700;
+  box-shadow: 0 2px 6px rgb(0 0 0 / 0.35);
+  cursor: help;
+}
+
+.stop-rest {
+  background: var(--text);
 }
 
 .maplibregl-popup-content {
@@ -1583,16 +1649,65 @@ input[type='number'] {
     background: var(--line-strong);
   }
 
+  /* Compact: one row (play, time, Layers) over the scrubber; ~90 px tall. */
   .timeline {
     left: 8px;
     right: 8px;
-    bottom: 24px;
-    padding: 10px 12px 8px;
+    bottom: 22px;
+    padding: 8px 10px 4px;
+  }
+
+  .timeline-top {
+    flex-wrap: nowrap;
+    gap: 8px;
+  }
+
+  .play-button {
+    width: 32px;
+    height: 32px;
+  }
+
+  .readout-time {
+    font-size: 1.05rem;
+  }
+
+  .timeline-more {
+    display: inline-flex;
+    margin-left: auto;
+    padding: 5px 10px;
+    border: 1px solid var(--line-strong);
+    border-radius: 999px;
+    background: transparent;
+    color: var(--text);
+    font-size: 0.8rem;
+    font-weight: 600;
+  }
+
+  .timeline-more[aria-expanded='true'] {
+    background: var(--text);
+    color: var(--panel-solid);
+  }
+
+  .timeline[data-expanded='false'] .timeline-controls {
+    display: none;
+  }
+
+  .timeline[data-expanded='true'] .timeline-top {
+    flex-wrap: wrap;
   }
 
   .timeline-controls {
     width: 100%;
     justify-content: space-between;
+  }
+
+  .scrubber {
+    margin-top: 6px;
+    padding-bottom: 12px;
+  }
+
+  .scale {
+    font-size: 0.66rem;
   }
 
   .readout-status {

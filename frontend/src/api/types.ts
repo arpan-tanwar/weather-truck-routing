@@ -20,14 +20,29 @@ export interface Threshold {
 export type Metric = 'wind' | 'rain' | 'snow'
 export type Thresholds = Record<Metric, Threshold[]>
 
+/** An hours-of-service break (30 min) or rest (10 h) on a route. */
+export interface RouteStop {
+  kind: 'break' | 'rest'
+  mile: number
+  lon: number
+  lat: number
+  start: string
+  end: string
+}
+
 export interface RouteOption {
   id: string
+  /** "via I-35, US-287": the route's main highways in driving order. */
   name: string
   summary: string
   source: 'primary' | 'alternative' | 'via'
   tags: string[]
   distance_mi: number
+  /** Driving time (truck speed). */
+  drive_s: number
+  /** Door to door: driving plus hours-of-service stops. */
   duration_s: number
+  stops: RouteStop[]
   geometry: LonLat[]
 }
 
@@ -119,6 +134,7 @@ export interface PlanResponse {
     departure: string
     load_weight_lb: number
     intervals_miles: number[]
+    hours_of_service: boolean
   }
   routes: RouteOption[]
   analyses: Record<string, IntervalAnalysis>
@@ -154,6 +170,8 @@ export interface PlanRequest {
   load_weight_lb: number
   /** What-if storm to overlay on the real forecast; omit for real weather only. */
   scenario?: ScenarioKind | null
+  /** Add solo-driver breaks and rests to the ETAs (server default: true). */
+  hours_of_service?: boolean
 }
 
 export interface ApiErrorBody {

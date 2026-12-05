@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { Place, PlanRequest, ScenarioKind } from '../api/types'
-import { formatWeight, nextHour, toDateTimeLocal } from '../lib/format'
+import { formatWeight, localTimeZoneLabel, nextHour, toDateTimeLocal } from '../lib/format'
 import { PlaceInput, type PlaceValue } from './PlaceInput'
 
 interface Props {
@@ -48,42 +48,78 @@ function loadHint(lb: number): string {
 
 const empty: PlaceValue = { text: '', place: null }
 
+/** Same rule as the API: under a mile apart is the same place. */
+const MIN_TRIP_MILES = 1
+
+function milesBetween(a: Place, b: Place): number {
+  const rad = Math.PI / 180
+  const dLat = (b.lat - a.lat) * rad
+  const dLon = (b.lon - a.lon) * rad
+  const h =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(dLon / 2) ** 2
+  return 2 * 3958.8 * Math.asin(Math.min(1, Math.sqrt(h)))
+}
+
+function samePlace(a: PlaceValue, b: PlaceValue): boolean {
+  if (a.place && b.place) return milesBetween(a.place, b.place) < MIN_TRIP_MILES
+  const norm = (v: PlaceValue) => v.text.trim().toLowerCase().replace(/\s+/g, ' ')
+  return norm(a) !== '' && norm(a) === norm(b)
+}
+
+type Field = 'origin' | 'destination' | 'departure' | 'load'
+export type FormErrors = Partial<Record<Field, string>>
+
+const FIELD_ORDER: Field[] = ['origin', 'destination', 'departure', 'load']
+
 export function TripForm({ busy, onSubmit, search, now = () => new Date() }: Props) {
   const [origin, setOrigin] = useState<PlaceValue>(empty)
   const [destination, setDestination] = useState<PlaceValue>(empty)
   const [departure, setDeparture] = useState(() => toDateTimeLocal(nextHour(now())))
   const [load, setLoad] = useState('34000')
   const [scenario, setScenario] = useState<ScenarioKind | 'off'>('off')
-  const [error, setError] = useState<string | null>(null)
+  const [hos, setHos] = useState(true)
+  const [errors, setErrors] = useState<FormErrors>({})
 
   const loadNumber = Number(load)
   const loadValid =
     load.trim() !== '' && Number.isFinite(loadNumber) && loadNumber >= 0 && loadNumber <= MAX_LOAD
 
-  const validate = (): string | null => {
-    if (!origin.text.trim()) return 'Enter where the trip starts.'
-    if (!destination.text.trim()) return 'Enter where the trip ends.'
-    if (!loadValid) return `Enter a load weight between 0 and ${formatWeight(MAX_LOAD)}.`
+  /** Every problem at once, keyed by field, so the driver fixes them in one pass. */
+  const validate = (): FormErrors => {
+    const found: FormErrors = {}
+    if (!origin.text.trim()) found.origin = 'Enter where the trip starts.'
+    if (!destination.text.trim()) found.destination = 'Enter where the trip ends.'
+    else if (samePlace(origin, destination))
+      found.destination =
+        'Origin and destination are the same place (less than 1 mile apart). Choose a different destination.'
+    if (!loadValid) found.load = `Enter a load weight between 0 and ${formatWeight(MAX_LOAD)}.`
     const when = new Date(departure)
-    if (Number.isNaN(when.getTime())) return 'Choose a departure date and time.'
     const current = now()
-    if (when.getTime() < current.getTime() - 15 * 60_000)
-      return 'Departure is in the past. Pick a later time.'
-    if (when.getTime() > current.getTime() + MAX_DAYS_AHEAD * 86_400_000)
-      return 'Forecasts reach 10 days ahead. Pick an earlier departure.'
-    return null
+    if (Number.isNaN(when.getTime())) found.departure = 'Choose a departure date and time.'
+    else if (when.getTime() < current.getTime() - 15 * 60_000)
+      found.departure = 'Departure is in the past. Pick a later time.'
+    else if (when.getTime() > current.getTime() + MAX_DAYS_AHEAD * 86_400_000)
+      found.departure = 'Forecasts reach 10 days ahead. Pick an earlier departure.'
+    return found
   }
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
-    const problem = validate()
-    setError(problem)
-    if (problem) return
+    const found = validate()
+    setErrors(found)
+    const first = FIELD_ORDER.find((f) => found[f])
+    if (first) {
+      const el = e.currentTarget as HTMLFormElement
+      el.querySelector<HTMLInputElement>(`[name="${first}"]`)?.focus()
+      return
+    }
     onSubmit({
       origin: origin.place ?? origin.text.trim(),
       destination: destination.place ?? destination.text.trim(),
       departure: new Date(departure).toISOString(),
       load_weight_lb: loadNumber,
+      hours_of_service: hos,
       ...(scenario !== 'off' && { scenario }),
     })
   }
@@ -91,7 +127,7 @@ export function TripForm({ busy, onSubmit, search, now = () => new Date() }: Pro
   const useExample = () => {
     setOrigin({ text: EXAMPLE.origin.label, place: EXAMPLE.origin })
     setDestination({ text: EXAMPLE.destination.label, place: EXAMPLE.destination })
-    setError(null)
+    setErrors({})
   }
 
   return (
@@ -105,6 +141,7 @@ export function TripForm({ busy, onSubmit, search, now = () => new Date() }: Pro
           value={origin}
           onChange={setOrigin}
           search={search}
+          error={errors.origin}
         />
         <PlaceInput
           name="destination"
@@ -113,6 +150,7 @@ export function TripForm({ busy, onSubmit, search, now = () => new Date() }: Pro
           value={destination}
           onChange={setDestination}
           search={search}
+          error={errors.destination}
         />
         <button
           type="button"
@@ -149,7 +187,18 @@ export function TripForm({ busy, onSubmit, search, now = () => new Date() }: Pro
             value={departure}
             onChange={(e) => setDeparture(e.target.value)}
             required
+            aria-invalid={errors.departure ? true : undefined}
+            aria-describedby={errors.departure ? 'departure-error' : 'departure-zone'}
           />
+          {errors.departure ? (
+            <p id="departure-error" className="field-error">
+              {errors.departure}
+            </p>
+          ) : (
+            <p id="departure-zone" className="field-note" data-testid="departure-zone">
+              Your local time ({localTimeZoneLabel(departure)})
+            </p>
+          )}
         </div>
         <div className="field">
           <label htmlFor="load" className="field-label">
@@ -166,12 +215,17 @@ export function TripForm({ busy, onSubmit, search, now = () => new Date() }: Pro
               max={MAX_LOAD}
               step={500}
               value={load}
-              aria-invalid={!loadValid}
-              aria-describedby="load-hint"
+              aria-invalid={!loadValid || Boolean(errors.load)}
+              aria-describedby={errors.load ? 'load-error load-hint' : 'load-hint'}
               onChange={(e) => setLoad(e.target.value)}
             />
             <span aria-hidden="true">lb</span>
           </div>
+          {errors.load && (
+            <p id="load-error" className="field-error">
+              {errors.load}
+            </p>
+          )}
         </div>
       </div>
 
@@ -192,6 +246,22 @@ export function TripForm({ busy, onSubmit, search, now = () => new Date() }: Pro
         {loadValid
           ? loadHint(loadNumber)
           : `Weight must be between 0 and ${formatWeight(MAX_LOAD)}.`}
+      </p>
+
+      <label className="toggle hos-toggle">
+        <input
+          type="checkbox"
+          name="hours_of_service"
+          checked={hos}
+          onChange={(e) => setHos(e.target.checked)}
+          aria-describedby="hos-hint"
+        />
+        <span>Hours-of-service rest stops</span>
+      </label>
+      <p id="hos-hint" className="hint">
+        {hos
+          ? 'Solo driver: a 30-min break after 8 h of driving and a 10-h rest after 11 h push later ETAs (and the weather checked there).'
+          : 'Off: ETAs assume non-stop driving (e.g. a team of two drivers).'}
       </p>
 
       <details className="whatif" data-active={scenario !== 'off'}>
@@ -229,9 +299,11 @@ export function TripForm({ busy, onSubmit, search, now = () => new Date() }: Pro
         </div>
       </details>
 
-      {error && (
-        <p className="form-error" role="alert">
-          {error}
+      {Object.keys(errors).length > 0 && (
+        <p className="form-error" role="alert" data-testid="form-errors">
+          {Object.keys(errors).length === 1
+            ? 'Fix the highlighted field to plan this trip.'
+            : `Fix the ${Object.keys(errors).length} highlighted fields to plan this trip.`}
         </p>
       )}
 

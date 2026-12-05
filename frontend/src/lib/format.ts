@@ -23,6 +23,12 @@ const dayClock = new Intl.DateTimeFormat('en-US', {
   hour: 'numeric',
   minute: '2-digit',
 })
+const dayClockZone = new Intl.DateTimeFormat('en-US', {
+  weekday: 'short',
+  hour: 'numeric',
+  minute: '2-digit',
+  timeZoneName: 'short',
+})
 const tzName = new Intl.DateTimeFormat('en-US', { timeZoneName: 'short' })
 
 export function formatClock(iso: string | number | Date): string {
@@ -34,8 +40,20 @@ export function formatDayClock(iso: string | number | Date): string {
   return dayClock.format(new Date(iso))
 }
 
-export function localTimeZoneLabel(at: Date = new Date()): string {
-  return tzName.formatToParts(at).find((p) => p.type === 'timeZoneName')?.value ?? ''
+/**
+ * "Fri 3:40 PM CST": all times are shown in the browser's time zone, labelled
+ * with that zone's abbreviation for the date (so a trip across a DST change
+ * shows CST/CDT correctly).
+ */
+export function formatDayClockZone(iso: string | number | Date): string {
+  return dayClockZone.format(new Date(iso))
+}
+
+/** The browser zone's abbreviation at a moment ("CST", "GMT+5:30"); now if unset/invalid. */
+export function localTimeZoneLabel(at?: Date | string): string {
+  let when = at === undefined ? new Date() : new Date(at)
+  if (Number.isNaN(when.getTime())) when = new Date()
+  return tzName.formatToParts(when).find((p) => p.type === 'timeZoneName')?.value ?? ''
 }
 
 /** Value for <input type="datetime-local"> in the browser's zone. */

@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
-import type { Checkpoint, Place, PlanResponse } from './api/types'
+import type { Checkpoint, Place, PlanResponse, RouteStop } from './api/types'
 import { ForecastTimeline } from './components/ForecastTimeline'
 import { Legend } from './components/Legend'
 import { LoadingState } from './components/LoadingState'
@@ -18,6 +18,7 @@ const mapModule = import('./map/MapView')
 const MapView = lazy(() => mapModule.then((m) => ({ default: m.MapView })))
 
 const THEME_KEY = 'wtr-theme'
+const NO_STOPS: RouteStop[] = []
 
 function initialTheme(): Theme {
   try {
@@ -74,6 +75,11 @@ export default function App({ search }: Props) {
     [analysis, selectedRouteId],
   )
 
+  const stops = useMemo<RouteStop[]>(
+    () => plan?.routes.find((r) => r.id === selectedRouteId)?.stops ?? NO_STOPS,
+    [plan, selectedRouteId],
+  )
+
   const onFocusCheckpoint = useCallback((checkpoint: Checkpoint) => {
     setFocus({ checkpoint, nonce: Date.now() })
   }, [])
@@ -96,6 +102,7 @@ export default function App({ search }: Props) {
             heatVisible={heatVisible}
             theme={theme}
             focus={focus}
+            stops={stops}
           />
         </Suspense>
         {plan?.scenario && <SimulatedBanner scenario={plan.scenario} compact />}
@@ -116,6 +123,7 @@ export default function App({ search }: Props) {
             heatMessage={heatMessage}
             onRetryHeat={retryHeat}
             routeId={selectedRouteId}
+            stops={stops}
           />
         )}
       </div>

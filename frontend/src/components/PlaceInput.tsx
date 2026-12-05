@@ -16,6 +16,8 @@ interface Props {
   /** Inject a search function (tests). */
   search?: (q: string, signal: AbortSignal) => Promise<Place[]>
   name: string
+  /** Validation message shown under the field. */
+  error?: string | null
 }
 
 interface SearchAnswer {
@@ -35,6 +37,7 @@ export function PlaceInput({
   placeholder,
   search = searchPlaces,
   name,
+  error = null,
 }: Props) {
   const id = useId()
   const listId = `${id}-list`
@@ -104,6 +107,8 @@ export function PlaceInput({
         aria-expanded={showList}
         aria-controls={listId}
         aria-activedescendant={showList ? activeId : undefined}
+        aria-invalid={error ? true : undefined}
+        aria-describedby={error ? `${id}-error` : undefined}
         autoComplete="off"
         spellCheck={false}
         placeholder={placeholder}
@@ -118,6 +123,11 @@ export function PlaceInput({
         }}
         onKeyDown={onKeyDown}
       />
+      {error && (
+        <p id={`${id}-error`} className="field-error">
+          {error}
+        </p>
+      )}
       {showList && (
         <ul id={listId} role="listbox" aria-label={`${label} suggestions`} className="place-list">
           {loading && results.length === 0 && <li className="place-note">Searching…</li>}

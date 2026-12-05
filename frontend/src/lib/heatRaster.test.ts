@@ -68,6 +68,32 @@ describe('buildRaster', () => {
     expect(alphaAtRow(0)).toBeLessThan(alphaAtRow(1))
     expect(alphaAtRow(1)).toBeLessThan(alphaAtRow(3))
   })
+
+  it('fades by distance from the route only, so the edge has no grid-cell steps', () => {
+    // A ragged corridor, as the server's grid is along a diagonal route: only
+    // the node rows next to the route exist, and one edge node is missing, so
+    // the outer buffer has incomplete (or no) grid cells around it.
+    const thin: HeatmapResponse = {
+      ...hm,
+      points: hm.points.filter(
+        ([lon, lat]) =>
+          (lat === 34.5 || lat === 35 || lat === 35.5) && !(lon === -98.5 && lat === 35.5),
+      ),
+    }
+    thin.wind_mph = [thin.points.map(() => 0)]
+    thin.risk = [thin.points.map(() => 0)]
+    const r = buildRaster(thin, [LINE], { pixelsPerStep: 8 })
+    const offsets = Array.from(r.offsets)
+    // Along one row (same distance from the east-west route) alpha is constant
+    // across grid columns, wherever the pixel falls inside its cell.
+    for (const row of [1, 2, Math.floor(r.height / 2), r.height - 2]) {
+      const alphas = [0.2, 0.35, 0.5, 0.65, 0.8]
+        .map((f) => offsets.indexOf(row * r.width + Math.floor(r.width * f)))
+        .map((k) => (k < 0 ? -1 : (r.alpha[k] ?? -1)))
+      for (const a of alphas) expect(a).toBeCloseTo(alphas[0] ?? 0, 5)
+      expect(alphas[0]).toBeGreaterThanOrEqual(0)
+    }
+  })
 })
 
 describe('sampleScore', () => {

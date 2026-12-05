@@ -1,5 +1,5 @@
 import type { Checkpoint } from '../api/types'
-import { formatDayClock, formatRate } from '../lib/format'
+import { formatDayClockZone, formatRate } from '../lib/format'
 import { levelInfo } from '../lib/risk'
 
 const FACTOR_LABEL: Record<string, string> = {
@@ -38,7 +38,7 @@ export function checkpointPopup(cp: Checkpoint, routeId: string): HTMLElement {
   )
   root.append(head)
 
-  root.append(el('p', 'cp-popup-eta', `ETA ${formatDayClock(cp.eta)}`))
+  root.append(el('p', 'cp-popup-eta', `ETA ${formatDayClockZone(cp.eta)}`))
 
   const risk = cp.risk
   if (!risk || !cp.weather) {
@@ -80,7 +80,7 @@ export function checkpointPopup(cp: Checkpoint, routeId: string): HTMLElement {
     el(
       'p',
       'cp-popup-note',
-      `Forecast for ${formatDayClock(w.valid_time)}. Gusts shown for context only.`,
+      `Forecast for ${formatDayClockZone(w.valid_time)}. Gusts shown for context only.`,
     ),
   )
   return root

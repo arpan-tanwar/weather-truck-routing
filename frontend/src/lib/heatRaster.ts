@@ -7,8 +7,11 @@
  *   is smooth across cells), clamped to the four surrounding nodes so it never
  *   overshoots. Where a 4×4 neighbourhood is incomplete (corridor edges) it falls
  *   back to bilinear over the valid corners.
- * - Shape: pixels fade out with distance from the route lines (the corridor
- *   buffer), so the field has soft edges instead of grid-cell steps.
+ * - Shape: pixels fade out with distance from the route lines only (the
+ *   corridor buffer), never with grid-cell coverage, so the edge follows the
+ *   routes smoothly instead of stepping along grid cells. A pixel near the edge
+ *   with none of its four surrounding nodes takes the nearest node's value
+ *   (it is almost transparent there anyway).
  * - Projection: rows are spaced evenly in Web Mercator, matching how MapLibre
  *   stretches an image source, so every pixel sits at its true latitude.
  *
@@ -116,9 +119,12 @@ interface Stencil {
   corners: number[]
   tx: number
   ty: number
-  /** Bilinear weight carried by corners that exist (0 = no data around). */
+  /** Bilinear weight carried by corners that exist (0 = nearest-node fallback). */
   validWeight: number
 }
+
+/** Whether a stencil has any node to read from. */
+const hasData = (st: Stencil) => st.idx.some((n) => n >= 0)
 
 /** Which nodes, with which weights, interpolate the field at a lon/lat. */
 function stencil(g: GridIndex, lon: number, lat: number): Stencil {
@@ -151,13 +157,31 @@ function stencil(g: GridIndex, lon: number, lat: number): Stencil {
       idx.push(n)
       wts.push(wx[k % 4]! * wy[Math.floor(k / 4)]!)
     })
-  } else {
+  } else if (validWeight > 0) {
     // Corridor edge → bilinear over the corners that exist.
     for (let k = 0; k < 16; k++) {
-      const ok = k < 4 && corners[k]! >= 0 && validWeight > 0
+      const ok = k < 4 && corners[k]! >= 0
       idx.push(ok ? corners[k]! : -1)
       wts.push(ok ? bw[k]! / validWeight : 0)
     }
+  } else {
+    // Outermost edge, no corner at all → the nearest node of the 4×4 block.
+    let best = -1
+    let bestD = Infinity
+    for (let j = -1; j <= 2; j++)
+      for (let i = -1; i <= 2; i++) {
+        const n = node(g, ix + i, iy + j)
+        const d = (i - tx) ** 2 + (j - ty) ** 2
+        if (n >= 0 && d < bestD) {
+          best = n
+          bestD = d
+        }
+      }
+    for (let k = 0; k < 16; k++) {
+      idx.push(k === 0 ? best : -1)
+      wts.push(k === 0 && best >= 0 ? 1 : 0)
+    }
+    corners[0] = best
   }
   return { idx, wts, corners, tx, ty, validWeight }
 }
@@ -258,7 +282,8 @@ export function buildRaster(
   const corners: number[] = []
   const frac: number[] = []
   const alpha: number[] = []
-  const fadeStart = bufferKm * 0.55
+  // Fade over the outer 60 % of the buffer, by distance from the routes only.
+  const fadeStart = bufferKm * 0.4
 
   for (let py = 0; py < height; py++) {
     for (let px = 0; px < width; px++) {
@@ -266,14 +291,13 @@ export function buildRaster(
       const d = dist[o]!
       if (!(d < bufferKm)) continue
       const st = stencil(grid, west + ((px + 0.5) / width) * lonSpan, rowLat[py]!)
-      if (st.validWeight <= 0) continue
+      if (!hasData(st)) continue
       offsets.push(o)
       idx.push(...st.idx)
       wts.push(...st.wts)
       corners.push(...st.corners)
       frac.push(st.tx, st.ty)
-      // Soft corridor edge, and a fade where the grid itself thins out.
-      alpha.push((1 - smoothstep(fadeStart, bufferKm, d)) * smoothstep(0, 0.6, st.validWeight))
+      alpha.push(1 - smoothstep(fadeStart, bufferKm, d))
     }
   }
 
@@ -375,7 +399,7 @@ export function renderRaster(
 /** Interpolated score at a lon/lat, exactly as the raster renders it (tests, tooltips). */
 export function sampleScore(r: Raster, scores: Float32Array, lon: number, lat: number): number {
   const st = stencil(r.grid, lon, lat)
-  if (st.validWeight <= 0) return NaN
+  if (!hasData(st)) return NaN
   const one: Weights = {
     idx: Int32Array.from(st.idx),
     wts: Float32Array.from(st.wts),
