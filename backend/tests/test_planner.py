@@ -392,3 +392,20 @@ class TestHeatmap:
         levels = {c.level for c in hm.cells[0]}
         # 47 mph + 35,000 lb > 30,000 → No Travel east of -97; calm elsewhere.
         assert levels == {0, 4}
+
+    @pytest.mark.parametrize(("scale", "expected"), [(False, 250), (True, 400)])
+    def test_node_budget_grows_with_length_only_when_keyed(
+        self, departure: datetime, monkeypatch: pytest.MonkeyPatch, scale: bool, expected: int
+    ) -> None:
+        """Free tier: a coast-to-coast plan already uses most of the per-minute quota."""
+        seen: list[int] = []
+
+        def grid(lines: Any, max_points: int) -> Any:
+            seen.append(max_points)
+            raise RuntimeError("stop after choosing the budget")
+
+        monkeypatch.setattr(planner, "build_corridor_grid", grid)
+        coast_to_coast = [(-122.3 + 0.38 * i, 47.6 - 0.14 * i) for i in range(101)]  # ~4,000 km
+        with pytest.raises(RuntimeError):
+            planner.build_heatmap([coast_to_coast], departure, 20_000, scale_with_length=scale)
+        assert seen == [expected]

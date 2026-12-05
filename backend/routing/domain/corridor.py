@@ -10,7 +10,9 @@ routes rather than by grid cell.
 Spacing is chosen so the corridor holds at most ``max_points`` nodes, which
 keeps the whole 0–48 h heatmap small enough to ship to the browser once and
 keeps the Open-Meteo quota in check. Short trips therefore get a finer grid
-than long ones.
+than long ones. With a keyed (commercial) Open-Meteo plan, ``point_budget``
+lets the cap grow with trip length (up to 1.6× for coast-to-coast trips); see
+docs/DESIGN.md for the quota arithmetic that keeps it fixed on the free tier.
 
 Grid steps are ``FINE_LATTICE_DEG`` (0.05°, only when the budget allows it) or
 whole multiples of ``LATTICE_DEG`` (0.1°), the lattice checkpoint weather is
@@ -31,6 +33,10 @@ KM_PER_DEG_LAT = 111.195
 LATTICE_DEG = 0.1
 FINE_LATTICE_DEG = 0.05
 MARGIN_STEPS = 0.5
+# Corridors up to this long get the base node budget; longer ones get more, in
+# proportion to their length, up to ``MAX_BUDGET_SCALE`` × the base.
+BUDGET_BASE_KM = 1_500.0
+MAX_BUDGET_SCALE = 1.6
 
 
 @dataclass(frozen=True)
@@ -50,17 +56,44 @@ def corridor_buffer_km(longest_route_km: float) -> float:
     return min(50.0, max(20.0, 0.05 * longest_route_km))
 
 
-def _allowed(units: int) -> int:
-    """0.05° steps are 1 unit or an even number of units (a multiple of 0.1°)."""
-    return 1 if units <= 1 else units + units % 2
+def longest_line_km(lines: Sequence[Sequence[LonLat]]) -> float:
+    return (
+        max((cumulative_distances_m(line)[-1] for line in lines if len(line) >= 2), default=0.0)
+        / 1000
+    )
 
 
-def _steps(spacing_km: float, mid_lat: float) -> tuple[int, int]:
-    """Grid steps in ``FINE_LATTICE_DEG`` units for a ground spacing at ``mid_lat``."""
-    lat_units = _allowed(max(1, round(spacing_km / (KM_PER_DEG_LAT * FINE_LATTICE_DEG))))
+def point_budget(longest_km: float, base_points: int) -> int:
+    """Grid nodes allowed for a corridor: the base up to ``BUDGET_BASE_KM``, then
+    growing with length to ``MAX_BUDGET_SCALE`` × base (250 → 400 by ~2,400 km)."""
+    scale = min(MAX_BUDGET_SCALE, max(1.0, longest_km / BUDGET_BASE_KM))
+    return round(base_points * scale)
+
+
+def _allowed_units(limit: int) -> list[int]:
+    """Step sizes in ``FINE_LATTICE_DEG`` units: 1 (0.05°) or an even number (0.1° multiples)."""
+    return [1, *range(2, limit + 1, 2)]
+
+
+def _candidate_steps(mid_lat: float, limit: int = 80) -> list[tuple[int, int]]:
+    """(lon_units, lat_units) pairs, finest first, with near-square cells on the ground.
+
+    For each north-south step the east-west step is one of the two allowed values
+    either side of a square cell, so the two ground spacings differ by at most one
+    0.1° lattice step. Pairs are ordered by their coarser ground spacing, then by
+    cell area, so the first pair that fits the budget is the finest grid possible.
+    """
     cos_lat = max(0.2, math.cos(math.radians(mid_lat)))
-    lon_units = _allowed(max(1, round(lat_units / cos_lat)))
-    return lon_units, lat_units
+    lon_allowed = _allowed_units(math.ceil(limit / cos_lat) + 2)
+    pairs: set[tuple[int, int]] = set()
+    for lat_u in _allowed_units(limit):
+        ideal = lat_u / cos_lat
+        below = [u for u in lon_allowed if u <= ideal]
+        above = [u for u in lon_allowed if u >= ideal]
+        for lon_u in (below[-1] if below else None, above[0] if above else None):
+            if lon_u is not None:
+                pairs.add((lon_u, lat_u))
+    return sorted(pairs, key=lambda p: (max(p[1], p[0] * cos_lat), p[0] * p[1]))
 
 
 def _grid(
@@ -101,46 +134,33 @@ def _grid(
     return points
 
 
-def build_corridor_grid(
-    lines: Sequence[Sequence[LonLat]], max_points: int = 250, min_spacing_km: float = 5.5
-) -> CorridorGrid:
+def build_corridor_grid(lines: Sequence[Sequence[LonLat]], max_points: int = 250) -> CorridorGrid:
+    """The finest grid over the corridor with at most ``max_points`` nodes."""
     lines = [line for line in lines if len(line) >= 2]
     if not lines:
         raise ValueError("corridor needs at least one route line")
-    longest_km = max(cumulative_distances_m(line)[-1] for line in lines) / 1000
+    longest_km = longest_line_km(lines)
     buffer_km = corridor_buffer_km(longest_km)
     lats = [p[1] for line in lines for p in line]
     mid_lat = (min(lats) + max(lats)) / 2
-    # Initial guess: corridor area ≈ length × width, shared by max_points cells.
-    area = max(longest_km, 1.0) * 2 * buffer_km * min(len(lines), 2)
-    spacing = max(min_spacing_km, math.sqrt(area / max_points))
-    with_margin = _fit(lines, spacing, mid_lat, buffer_km, max_points, MARGIN_STEPS)
-    without = _fit(lines, spacing, mid_lat, buffer_km, max_points, 0.0)
-    # The edge margin is worth having only when it does not cost resolution.
-    return with_margin if with_margin.lat_step_deg <= without.lat_step_deg else without
-
-
-def _fit(
-    lines: Sequence[Sequence[LonLat]],
-    spacing: float,
-    mid_lat: float,
-    buffer_km: float,
-    max_points: int,
-    margin_steps: float,
-) -> CorridorGrid:
-    """The finest allowed grid, starting from ``spacing``, with at most ``max_points``."""
-    lon_units, lat_units = _steps(spacing, mid_lat)
-    while True:
-        points = _grid(lines, lon_units, lat_units, buffer_km, margin_steps)
-        if len(points) <= max_points:
-            return CorridorGrid(
-                points=points,
-                lon_step_deg=round(lon_units * FINE_LATTICE_DEG, 4),
-                lat_step_deg=round(lat_units * FINE_LATTICE_DEG, 4),
-                buffer_km=buffer_km,
-            )
-        # Coarsen by ~12 % (at least one allowed step) and try again.
-        spacing *= 1.12
-        lat_units = max(_steps(spacing, mid_lat)[1], _allowed(lat_units + 1))
-        spacing = lat_units * KM_PER_DEG_LAT * FINE_LATTICE_DEG
-        lon_units = _steps(spacing, mid_lat)[0]
+    cos_lat = max(0.2, math.cos(math.radians(mid_lat)))
+    # Rough node count for a cell size, from a corridor area of length × width per
+    # distinct line (overlapping routes share nodes), to skip hopeless candidates.
+    area_km2 = max(longest_km, 1.0) * 2 * buffer_km * min(len(lines), 2)
+    unit_km = FINE_LATTICE_DEG * KM_PER_DEG_LAT
+    for lon_u, lat_u in _candidate_steps(mid_lat):
+        cell_km2 = (lat_u * unit_km) * (lon_u * cos_lat * unit_km)
+        if area_km2 / cell_km2 > 3 * max_points:
+            continue
+        points = _grid(lines, lon_u, lat_u, buffer_km, 0.0)
+        if len(points) > max_points:
+            continue
+        # The edge margin is worth having only when it does not cost resolution.
+        with_margin = _grid(lines, lon_u, lat_u, buffer_km, MARGIN_STEPS)
+        return CorridorGrid(
+            points=with_margin if len(with_margin) <= max_points else points,
+            lon_step_deg=round(lon_u * FINE_LATTICE_DEG, 4),
+            lat_step_deg=round(lat_u * FINE_LATTICE_DEG, 4),
+            buffer_km=buffer_km,
+        )
+    raise ValueError(f"corridor does not fit in {max_points} grid nodes at any spacing")

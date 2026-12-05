@@ -161,6 +161,7 @@ class HeatmapView(APIView):
                 data["load_weight_lb"],
                 storm=data.get("scenario"),
                 max_points=settings.HEATMAP_MAX_POINTS,
+                scale_with_length=bool(settings.OPEN_METEO_API_KEY),
             )
         except ExternalServiceError as exc:
             return upstream_error(exc)

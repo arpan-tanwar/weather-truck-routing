@@ -7,7 +7,14 @@ import math
 
 import pytest
 
-from routing.domain.corridor import MARGIN_STEPS, build_corridor_grid, corridor_buffer_km
+from routing.domain.corridor import (
+    MARGIN_STEPS,
+    _candidate_steps,
+    _grid,
+    build_corridor_grid,
+    corridor_buffer_km,
+    point_budget,
+)
 from routing.domain.geo import LonLat, SegmentIndex, bearing_deg, haversine_m
 from routing.domain.routes import (
     MIN_UNIQUE_M,
@@ -131,6 +138,15 @@ class TestRemoveLoops:
         assert out.coords == [a, b, c, d]
         assert out.segment_durations_s == [1.0, 1.0, 1.0]
         assert out.segment_distances_m == [10.0, 10.0, 10.0]
+
+    def test_distance_is_measured_again_after_cutting(self) -> None:
+        """Cumulative distances are cached per candidate; a cut route must not reuse them."""
+        a, b, c, spur1, spur2, d = (0, 0), (1, 0), (2, 0), (2, 1), (2, 2), (3, 0)
+        cand = RouteCandidate([a, b, c, spur1, spur2, spur1, c, d], [1.0] * 7, [10.0] * 7)
+        before = cand.distance_m
+        out = remove_loops(cand)
+        assert out.distance_m == pytest.approx(haversine_m(a, d))
+        assert out.distance_m < before
 
     def test_no_loop_unchanged(self) -> None:
         cand = candidate(straight_line(end_lon=-99))
@@ -303,6 +319,29 @@ class TestCorridor:
         assert corridor_buffer_km(10) == 20
         assert corridor_buffer_km(600) == 30
         assert corridor_buffer_km(5000) == 50
+
+    def test_budget_grows_with_length_for_long_trips_only(self) -> None:
+        assert point_budget(200, 250) == 250
+        assert point_budget(1_500, 250) == 250
+        assert point_budget(1_800, 250) == 300
+        assert point_budget(4_450, 250) == 400  # Seattle → Atlanta: capped at 1.6×
+
+    def test_picks_the_finest_grid_that_fits(self) -> None:
+        """No finer candidate step fits the budget, so no resolution is left unused."""
+        lines = [straight_line(end_lon=-90.0), bowed(0.5).coords]
+        grid = build_corridor_grid(lines, max_points=150)
+        chosen = (round(grid.lon_step_deg / 0.05), round(grid.lat_step_deg / 0.05))
+        candidates = _candidate_steps(35.0)
+        buffer = grid.buffer_km
+        for lon_u, lat_u in candidates[: candidates.index(chosen)]:
+            assert len(_grid(lines, lon_u, lat_u, buffer, 0.0)) > 150
+
+    def test_candidate_cells_are_near_square_on_the_ground(self) -> None:
+        cos_lat = math.cos(math.radians(45.0))
+        for lon_u, lat_u in _candidate_steps(45.0):
+            assert abs(lon_u * cos_lat - lat_u) <= 2  # within one 0.1° lattice step
+            assert lon_u == 1 or lon_u % 2 == 0
+            assert lat_u == 1 or lat_u % 2 == 0
 
     def test_requires_lines(self) -> None:
         with pytest.raises(ValueError, match="at least one"):

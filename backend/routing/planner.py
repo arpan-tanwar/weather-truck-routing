@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 
-from .domain.corridor import CorridorGrid, build_corridor_grid
+from .domain.corridor import CorridorGrid, build_corridor_grid, longest_line_km, point_budget
 from .domain.forecast import ForecastSample, HourlyForecast, sample_at
 from .domain.geo import LonLat, simplify
 from .domain.naming import distinct_names
@@ -265,7 +265,9 @@ def place_stops(route: RouteCandidate, departure: datetime) -> list[PlacedStop]:
     placed: list[PlacedStop] = []
     stops = hos_stops(route.duration_s)
     for stop in stops:
-        distance_m, position = locate(route.coords, route.segment_durations_s, stop.driving_s)
+        distance_m, position = locate(
+            route.coords, route.segment_durations_s, stop.driving_s, route.cum_m
+        )
         start = departure + timedelta(seconds=clock_s(stop.driving_s, stops))
         placed.append(
             PlacedStop(
@@ -326,6 +328,7 @@ def plan_trip(request: TripRequest, now: datetime | None = None) -> TripPlan:
             interval,
             request.departure,
             hos_stops(route.candidate.duration_s) if request.hours_of_service else (),
+            cum_m=route.candidate.cum_m,
         )
         for route in routes
         for interval in request.intervals
@@ -411,9 +414,18 @@ def build_heatmap(
     hours: int = HEATMAP_HOURS,
     storm: Storm | None = None,
     max_points: int = 250,
+    scale_with_length: bool = False,
 ) -> Heatmap:
+    """The 0–48 h corridor forecast on at most ``max_points`` grid nodes.
+
+    With ``scale_with_length`` (a keyed Open-Meteo plan, no small per-minute quota)
+    corridors longer than 1,500 km get proportionally more nodes, see
+    ``corridor.point_budget``. On the free tier a coast-to-coast plan already uses
+    most of the per-minute quota, so the budget stays fixed there.
+    """
     now = now or datetime.now(UTC)
-    grid = build_corridor_grid(lines, max_points=max_points)
+    budget = point_budget(longest_line_km(lines), max_points) if scale_with_length else max_points
+    grid = build_corridor_grid(lines, max_points=budget)
     base = _floor_hour(departure)
     times = [base + timedelta(hours=h) for h in range(hours + 1)]
     fetched = _fetch_window(grid.points, times[0], times[-1], now)
