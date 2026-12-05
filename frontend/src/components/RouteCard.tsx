@@ -81,7 +81,8 @@ function RouteCardImpl({
           <dd>{formatMiles(summary.distance_mi)}</dd>
         </div>
         <div>
-          <dt>{route.stops.length ? 'Trip time' : 'Drive time'}</dt>
+          {/* Door to door, the time the ranking uses: driving plus any rest stops. */}
+          <dt>Travel time</dt>
           <dd>{formatDuration(summary.duration_s)}</dd>
         </div>
         <div>

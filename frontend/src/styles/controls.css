@@ -142,3 +142,42 @@
 .text-button:hover {
   text-decoration-color: currentColor;
 }
+
+/* Touch screens: every control gets a hit area of at least 44 × 44 px (WCAG
+   2.5.5). Where the visual is smaller, an invisible ::after, centred on it,
+   takes the taps, so the layout and the drawing stay as they are. */
+@media (max-width: 899px) {
+  .segment,
+  .chip,
+  .icon-button,
+  .text-button,
+  .play-button,
+  .timeline-more {
+    position: relative;
+  }
+
+  .segment::after,
+  .chip::after,
+  .icon-button::after,
+  .text-button::after,
+  .swap-button::after,
+  .play-button::after,
+  .timeline-more::after {
+    content: '';
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: max(100%, 44px);
+    height: max(100%, 44px);
+    translate: -50% -50%;
+  }
+
+  .toggle {
+    min-height: 44px;
+  }
+
+  .toggle input {
+    width: 20px;
+    height: 20px;
+  }
+}

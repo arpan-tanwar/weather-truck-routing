@@ -4,7 +4,8 @@ import { useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import type { Place } from '../api/types'
 import { hourStore } from '../lib/hourStore'
-import { DEPARTURE, makeCheckpoints, makePlan } from '../test/fixtures'
+import { planProgress } from '../hooks/planStages'
+import { DEPARTURE, LONG_TRIP, makeCheckpoints, makePlan, SHORT_TRIP } from '../test/fixtures'
 import { CheckpointList } from './CheckpointList'
 import { ForecastTimeline } from './ForecastTimeline'
 import { Legend } from './Legend'
@@ -249,11 +250,14 @@ describe('Results', () => {
       />,
     )
     const card = screen.getByTestId('route-card-A')
-    expect(within(card).getByText('Trip time')).toBeInTheDocument()
+    expect(within(card).getByText('Travel time')).toBeInTheDocument()
     expect(within(card).getByTestId('route-stops-A')).toHaveTextContent(
       '12h 00m driving + 1 break and 1 10-h rest (hours of service)',
     )
-    expect(within(screen.getByTestId('route-card-B')).getByText('Drive time')).toBeInTheDocument()
+    // The same label without stops: travel time is what the ranking compares.
+    const plain = screen.getByTestId('route-card-B')
+    expect(within(plain).getByText('Travel time')).toBeInTheDocument()
+    expect(within(plain).queryByTestId('route-stops-B')).toBeNull()
   })
 
   it('switches interval and selects routes', async () => {
@@ -354,9 +358,19 @@ describe('RiskBar', () => {
 
 describe('LoadingState', () => {
   it('marks finished, active and pending stages', () => {
-    render(<LoadingState stage={1} />)
+    const { stages } = planProgress(SHORT_TRIP)
+    render(<LoadingState stage={1} stages={stages} note={null} />)
     const items = screen.getAllByRole('listitem')
     expect(items.map((i) => i.dataset.state)).toEqual(['done', 'active', 'pending', 'pending'])
+    expect(screen.queryByTestId('long-trip-note')).toBeNull()
+  })
+
+  it('says why a long trip takes longer', () => {
+    const { stages, note } = planProgress(LONG_TRIP)
+    render(<LoadingState stage={0} stages={stages} note={note} />)
+    expect(screen.getByTestId('long-trip-note')).toHaveTextContent(
+      'Long trip (about 2,200 mi in a straight line)',
+    )
   })
 })
 

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Checkpoint, Place, PlanResponse, RouteStop } from './api/types'
 import { ForecastTimeline } from './components/ForecastTimeline'
 import { Legend } from './components/Legend'
@@ -19,6 +19,12 @@ const MapView = lazy(() => mapModule.then((m) => ({ default: m.MapView })))
 
 const THEME_KEY = 'wtr-theme'
 const NO_STOPS: RouteStop[] = []
+/** Same breakpoint as styles/layout.css: map on top, planner as a sheet below. */
+const NARROW_QUERY = '(max-width: 899px)'
+
+function recommendedRoute(plan: PlanResponse, interval: Interval): string {
+  return plan.analyses[String(interval)]?.recommendation.route_id ?? plan.routes[0]?.id ?? 'A'
+}
 
 function initialTheme(): Theme {
   try {
@@ -38,6 +44,9 @@ export default function App({ search }: Props) {
   const { plan: planState, heat, submit, retryHeat } = usePlanner()
   const [interval, setSampleInterval] = useState<Interval>(25)
   const [selectedRouteId, setSelectedRouteId] = useState('A')
+  // Until the driver picks a route, the selection follows the recommendation
+  // (which can change with the sampling interval).
+  const [routePicked, setRoutePicked] = useState(false)
   const [metric, setMetric] = useState<HeatMetric>('risk')
   const [heatVisible, setHeatVisible] = useState(true)
   const [theme, setTheme] = useState<Theme>(initialTheme)
@@ -54,11 +63,32 @@ export default function App({ search }: Props) {
   const [planSeen, setPlanSeen] = useState<PlanResponse | null>(null)
   if (plan && plan !== planSeen) {
     setPlanSeen(plan)
-    setSelectedRouteId(plan.analyses[String(interval)]?.recommendation.route_id ?? 'A')
+    setRoutePicked(false)
+    setSelectedRouteId(recommendedRoute(plan, interval))
   }
   useEffect(() => {
     hourStore.set(0)
   }, [planSeen])
+
+  const selectRoute = useCallback((id: string) => {
+    setSelectedRouteId(id)
+    setRoutePicked(true)
+  }, [])
+
+  const changeInterval = (next: Interval) => {
+    setSampleInterval(next)
+    if (plan && !routePicked) setSelectedRouteId(recommendedRoute(plan, next))
+  }
+
+  // Phones: the planner is a sheet under the map, and after planning the form
+  // still fills the screen; bring the recommendation into view (once per plan).
+  const resultsRef = useRef<HTMLDivElement>(null)
+  const freshPlan = planState.status === 'success' ? planState.plan : null
+  useEffect(() => {
+    if (!freshPlan || !window.matchMedia(NARROW_QUERY).matches) return
+    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    resultsRef.current?.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' })
+  }, [freshPlan])
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -96,7 +126,7 @@ export default function App({ search }: Props) {
             plan={plan}
             selectedRouteId={selectedRouteId}
             checkpoints={checkpoints}
-            onSelectRoute={setSelectedRouteId}
+            onSelectRoute={selectRoute}
             heatmap={heatmap}
             metric={metric}
             heatVisible={heatVisible}
@@ -110,6 +140,7 @@ export default function App({ search }: Props) {
           metric={metric}
           thresholds={plan?.thresholds ?? null}
           heatVisible={heatVisible && !!heatmap}
+          simulated={Boolean(plan?.scenario)}
         />
         {plan && (
           <ForecastTimeline
@@ -121,6 +152,7 @@ export default function App({ search }: Props) {
             onHeatVisibleChange={setHeatVisible}
             heatStatus={heat.status}
             heatMessage={heatMessage}
+            heatRetryAt={heat.status === 'error' ? heat.retryAt : null}
             onRetryHeat={retryHeat}
             routeId={selectedRouteId}
             stops={stops}
@@ -184,27 +216,36 @@ export default function App({ search }: Props) {
             <div className="intro">
               <p>
                 Enter a trip to compare three routes. Weather is checked along each one for the hour
-                your truck actually reaches it, then routes are ranked by Severe miles, High miles,
-                average risk and drive time.
+                your truck reaches it, then routes are ranked by Severe miles, High miles, average
+                risk and travel time (driving plus rest stops).
               </p>
             </div>
           )}
-          {loading && <LoadingState stage={planState.stage} />}
+          {planState.status === 'loading' && (
+            <LoadingState stage={planState.stage} stages={planState.stages} note={planState.note} />
+          )}
           {planState.status === 'error' && (
             <div className="error-banner" role="alert">
               <strong>Couldn't plan this trip.</strong>
               <span>{planState.message}</span>
+              {planState.previous && (
+                <span className="error-banner-note" data-testid="previous-plan-note">
+                  Your previous plan is still shown below.
+                </span>
+              )}
             </div>
           )}
           {plan && !loading && (
-            <Results
-              plan={plan}
-              interval={interval}
-              onIntervalChange={setSampleInterval}
-              selectedRouteId={selectedRouteId}
-              onSelectRoute={setSelectedRouteId}
-              onFocusCheckpoint={onFocusCheckpoint}
-            />
+            <div ref={resultsRef} className="results-anchor">
+              <Results
+                plan={plan}
+                interval={interval}
+                onIntervalChange={changeInterval}
+                selectedRouteId={selectedRouteId}
+                onSelectRoute={selectRoute}
+                onFocusCheckpoint={onFocusCheckpoint}
+              />
+            </div>
           )}
         </div>
       </aside>

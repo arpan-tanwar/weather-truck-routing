@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { Place, PlanRequest, ScenarioKind } from '../api/types'
 import { formatWeight, localTimeZoneLabel, nextHour, toDateTimeLocal } from '../lib/format'
+import { milesBetween } from '../lib/geo'
 import { PlaceInput, type PlaceValue } from './PlaceInput'
 
 interface Props {
@@ -40,26 +41,15 @@ const MAX_LOAD = 100_000
 const MAX_DAYS_AHEAD = 10
 
 function loadHint(lb: number): string {
-  if (lb > 40_000)
-    return 'Over 40,000 lb: 35–44 mph wind counts as Severe, 45 mph and up as No Travel.'
-  if (lb > 30_000) return 'Over 30,000 lb: wind of 45 mph or more counts as No Travel.'
-  return 'At this weight only the standard wind, rain and snow limits apply.'
+  if (lb > 40_000) return 'Over 40,000 lb: wind of 35–44 mph is Severe, 45 mph or more No Travel.'
+  if (lb > 30_000) return 'Over 30,000 lb: wind of 45 mph or more is No Travel.'
+  return 'Up to 30,000 lb: only the standard wind, rain and snow limits apply.'
 }
 
 const empty: PlaceValue = { text: '', place: null }
 
 /** Same rule as the API: under a mile apart is the same place. */
 const MIN_TRIP_MILES = 1
-
-function milesBetween(a: Place, b: Place): number {
-  const rad = Math.PI / 180
-  const dLat = (b.lat - a.lat) * rad
-  const dLon = (b.lon - a.lon) * rad
-  const h =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(dLon / 2) ** 2
-  return 2 * 3958.8 * Math.asin(Math.min(1, Math.sqrt(h)))
-}
 
 function samePlace(a: PlaceValue, b: PlaceValue): boolean {
   if (a.place && b.place) return milesBetween(a.place, b.place) < MIN_TRIP_MILES
@@ -262,8 +252,8 @@ export function TripForm({ busy, onSubmit, search, now = () => new Date() }: Pro
       </label>
       <p id="hos-hint" className="hint">
         {hos
-          ? 'Solo driver: a 30-min break after 8 h of driving and a 10-h rest after 11 h push later ETAs (and the weather checked there).'
-          : 'Off: ETAs assume non-stop driving (e.g. a team of two drivers).'}
+          ? 'Solo driver: 30-min break after 8 h of driving, 10-h rest after 11 h.'
+          : 'Off: non-stop driving, as with a team of two drivers.'}
       </p>
 
       <details className="whatif" data-active={scenario !== 'off'}>
@@ -274,10 +264,8 @@ export function TripForm({ busy, onSubmit, search, now = () => new Date() }: Pro
           )}
         </summary>
         <p className="hint" id="whatif-hint">
-          Calm day, all routes Low? Overlay a synthetic storm on the real forecast to see the risk
-          rules at work. It is centred where the fastest route is halfway, at the hour the truck
-          gets there; everything else is computed exactly as with real weather, and results are
-          marked as simulated.
+          Calm day? Overlay a synthetic storm on the real forecast, halfway along the fastest route
+          when the truck gets there, to see the risk rules at work. Results are marked simulated.
         </p>
         <div
           className="segmented whatif-options"

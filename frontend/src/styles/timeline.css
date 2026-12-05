@@ -171,6 +171,10 @@
   box-shadow: 0 0 0 3px var(--accent);
 }
 
+.hour-slider:focus-visible::-moz-range-thumb {
+  box-shadow: 0 0 0 3px var(--accent);
+}
+
 .scale {
   position: absolute;
   left: 3px;
@@ -288,5 +292,23 @@
 
   .readout-status {
     display: none;
+  }
+
+  /* A 44 px tall touch target around the 28 px thumb, in the same space. */
+  .hour-slider {
+    height: 44px;
+    margin: -8px 0;
+  }
+
+  .hour-slider::-webkit-slider-runnable-track {
+    height: 44px;
+  }
+
+  .hour-slider::-moz-range-track {
+    height: 44px;
+  }
+
+  .hour-slider::-webkit-slider-thumb {
+    margin-top: 8px;
   }
 }

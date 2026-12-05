@@ -80,6 +80,11 @@
   padding: 4px 20px 20px;
 }
 
+/* Where a phone scrolls the results to after planning (a sliver of sheet above). */
+.results-anchor {
+  scroll-margin-top: 12px;
+}
+
 .map-loading {
   background: var(--bg);
 }

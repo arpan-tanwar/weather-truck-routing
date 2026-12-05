@@ -220,16 +220,8 @@
   font-size: 0.94rem;
 }
 
-.route-risk div[data-level='severe'] dt {
-  color: var(--risk-severe);
-}
-
-.route-risk div[data-level='high'] dt {
-  color: var(--risk-high);
-}
-
-.route-risk div[data-level='no_travel'] dt {
-  color: var(--risk-no-travel);
+.route-risk div[data-level] dt {
+  color: var(--chip-text);
 }
 
 .risk-bar {
@@ -279,6 +271,11 @@
   background: var(--raised-hover);
 }
 
+/* Inside a scrolling list an outer outline would be clipped. */
+.checkpoint-row:focus-visible {
+  outline-offset: -2px;
+}
+
 .cp-mile {
   font-weight: 600;
 }
@@ -310,20 +307,26 @@
   font-size: 0.95em;
 }
 
+/* --chip colours marks and swatches; --chip-text is the same hue at text contrast. */
 [data-level='low'] {
   --chip: var(--risk-low);
+  --chip-text: var(--risk-low-text);
 }
 [data-level='moderate'] {
   --chip: var(--risk-moderate);
+  --chip-text: var(--risk-moderate-text);
 }
 [data-level='high'] {
   --chip: var(--risk-high);
+  --chip-text: var(--risk-high-text);
 }
 [data-level='severe'] {
   --chip: var(--risk-severe);
+  --chip-text: var(--risk-severe-text);
 }
 [data-level='no_travel'] {
   --chip: var(--risk-no-travel);
+  --chip-text: var(--risk-no-travel-text);
 }
 
 .checkpoint-zone {
@@ -336,6 +339,12 @@
   margin: -4px 0 8px;
   color: var(--text-muted);
   font-size: 0.8rem;
+}
+
+@media (max-width: 899px) {
+  .checkpoint-row {
+    min-height: 44px;
+  }
 }
 
 @media (max-width: 420px) {
