@@ -59,12 +59,8 @@ class Lattice:
         half_lon_km = self.lon_step_deg / 2 * KM_PER_DEG_LAT * math.cos(math.radians(lat))
         return math.hypot(half_lat_km, half_lon_km)
 
-    def as_dict(self, lat: float) -> dict[str, float]:
-        return {
-            "lon_step": self.lon_step_deg,
-            "lat_step": self.lat_step_deg,
-            "max_offset_km": round(self.max_offset_km(lat), 1),
-        }
+    def as_dict(self) -> dict[str, float]:
+        return {"lon_step": self.lon_step_deg, "lat_step": self.lat_step_deg}
 
 
 FINE = Lattice(2, 2)  # 0.1°

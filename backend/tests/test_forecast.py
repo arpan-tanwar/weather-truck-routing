@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from routing.domain.forecast import HourlyForecast, sample_at, sample_hour_index
+from routing.domain.forecast import HourlyForecast, sample_at
 
 T0 = datetime(2030, 1, 1, 0, 0, tzinfo=UTC)
 
@@ -70,13 +70,3 @@ def test_missing_values_return_none() -> None:
 def test_empty_forecast() -> None:
     empty = HourlyForecast([], [], [], [], [], [])
     assert sample_at(empty, T0) is None
-
-
-def test_sample_hour_index() -> None:
-    fc = forecast(4)
-    s = sample_hour_index(fc, 2)
-    assert s is not None
-    assert s.wind_mph == 20
-    assert s.conditions.rain_in_hr == pytest.approx(0.02)
-    assert sample_hour_index(fc, 4) is None
-    assert sample_hour_index(fc, -1) is None

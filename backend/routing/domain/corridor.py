@@ -48,11 +48,6 @@ class CorridorGrid:
     lat_step_deg: float
     buffer_km: float
 
-    @property
-    def spacing_km(self) -> float:
-        """North-south node spacing (east-west is the same to within one lattice step)."""
-        return self.lat_step_deg * KM_PER_DEG_LAT
-
 
 def corridor_buffer_km(longest_route_km: float) -> float:
     return min(50.0, max(20.0, 0.05 * longest_route_km))

@@ -167,7 +167,7 @@ class TestLoadRules:
 
     def test_load_rule_reported_when_it_escalates(self) -> None:
         a = assess(cond(36), 41_000)
-        assert a.base_level == H
+        assert a.wind_level == H  # weather alone
         assert a.level == S
         assert a.load_rule is not None
         assert a.load_rule.code == "wind_35_load_40k"
@@ -190,7 +190,6 @@ class TestLoadRules:
 def test_level_order_and_labels() -> None:
     assert [lvl.label for lvl in RiskLevel] == ["Low", "Moderate", "High", "Severe", "No Travel"]
     assert [lvl.slug for lvl in RiskLevel] == ["low", "moderate", "high", "severe", "no_travel"]
-    assert RiskLevel.from_slug("no_travel") is NT
     assert L < M < H < S < NT
 
 

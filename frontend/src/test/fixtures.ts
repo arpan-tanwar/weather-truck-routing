@@ -44,7 +44,6 @@ export function makeCheckpoints(levels: LevelSlug[]): Checkpoint[] {
     lon: -100 + i,
     eta: new Date(t0 + i * HOUR).toISOString(),
     timezone: 'America/Chicago',
-    elapsed_s: i * 3600,
     segment_miles: [Math.max(0, i * 50 - 25), i === levels.length - 1 ? i * 50 : i * 50 + 25],
     weather: {
       valid_time: new Date(t0 + i * HOUR).toISOString(),
@@ -57,8 +56,6 @@ export function makeCheckpoints(levels: LevelSlug[]): Checkpoint[] {
     },
     risk: {
       level,
-      score: ['low', 'moderate', 'high', 'severe', 'no_travel'].indexOf(level),
-      label: level,
       factors: { wind: level, rain: 'low', snow: 'low' },
       triggered_by: level === 'low' ? [] : ['wind'],
       load_rule: null,
@@ -73,7 +70,6 @@ function summary(rank: number, overrides: Partial<RouteSummary> = {}): RouteSumm
     duration_s: 4 * 3600,
     miles_by_level: { low: 200, moderate: 0, high: 0, severe: 0, no_travel: 0, unknown: 0 },
     avg_risk: 0,
-    max_level: 'low',
     drivable: true,
     ...overrides,
   }
@@ -83,8 +79,6 @@ export function makePlan(): PlanResponse {
   const routes = ['A', 'B', 'C'].map((id, i) => ({
     id,
     name: `via Road ${id}`,
-    summary: `Road ${id}`,
-    source: (i === 0 ? 'primary' : 'via') as 'primary' | 'via',
     tags: i === 0 ? ['fastest', 'shortest'] : [],
     distance_mi: 200 + i * 10,
     drive_s: (4 + i * 0.5) * 3600,
@@ -95,25 +89,17 @@ export function makePlan(): PlanResponse {
       [-96, 35 + i * 0.1],
     ] as [number, number][],
   }))
-  const analysis = (interval: number) => ({
-    interval_miles: interval,
+  const analysis = () => ({
     recommendation: {
       route_id: 'B',
       ranking: ['B', 'C', 'A'],
-      decided_by: 'severe_miles' as const,
       comparisons: [
         {
           route_id: 'C',
-          criterion: 'duration_s' as const,
-          winner_value: 16200,
-          other_value: 18000,
           text: 'Faster than Route C: 4h 30m vs 5h 00m',
         },
         {
           route_id: 'A',
-          criterion: 'severe_miles' as const,
-          winner_value: 0,
-          other_value: 25,
           text: 'Fewer Severe miles than Route A: 0.0 mi vs 25.0 mi',
         },
       ],
@@ -125,7 +111,6 @@ export function makePlan(): PlanResponse {
         summary: summary(3, {
           miles_by_level: { low: 175, moderate: 0, high: 0, severe: 25, no_travel: 0, unknown: 0 },
           avg_risk: 0.38,
-          max_level: 'severe',
         }),
         checkpoints: makeCheckpoints(['low', 'low', 'severe', 'low', 'low']),
       },
@@ -142,17 +127,16 @@ export function makePlan(): PlanResponse {
       destination: { label: 'Destination', lat: 35, lon: -96 },
       departure: DEPARTURE,
       load_weight_lb: 34000,
-      intervals_miles: [10, 25, 50],
       hours_of_service: true,
     },
     routes,
-    analyses: { '10': analysis(10), '25': analysis(25), '50': analysis(50) },
+    analyses: { '10': analysis(), '25': analysis(), '50': analysis() },
     corridor: routes.map((r) => r.geometry),
-    weather_grid: { lon_step: 0.1, lat_step: 0.1, max_offset_km: 7 },
+    weather_grid: { lon_step: 0.1, lat_step: 0.1 },
     thresholds: THRESHOLDS,
     scenario: null,
     warnings: [],
-    stats: { weather_points: 42 },
+    stats: { weather_points: 42, stale_points: 0 },
   }
 }
 
@@ -167,7 +151,6 @@ export function makeHeatmap(): HeatmapResponse {
       [-98, 35],
     ],
     grid: { lon_step: 1, lat_step: 1 },
-    spacing_km: 20,
     buffer_km: 25,
     times,
     // Point 0 calm, point 1 windy (40 mph → High), point 2 no data.

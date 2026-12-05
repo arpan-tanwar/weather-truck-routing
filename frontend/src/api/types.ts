@@ -34,8 +34,6 @@ export interface RouteOption {
   id: string
   /** "via I-35, US-287": the route's main highways in driving order. */
   name: string
-  summary: string
-  source: 'primary' | 'alternative' | 'via'
   tags: string[]
   distance_mi: number
   /** Driving time (truck speed). */
@@ -48,8 +46,6 @@ export interface RouteOption {
 
 export interface CheckpointRisk {
   level: LevelSlug
-  score: number
-  label: string
   factors: Record<Metric, LevelSlug>
   triggered_by: Array<Metric | 'load'>
   load_rule: string | null
@@ -76,7 +72,6 @@ export interface Checkpoint {
   eta: string
   /** IANA zone at the checkpoint ("America/Denver"), null when unknown. */
   timezone: string | null
-  elapsed_s: number
   segment_miles: [number, number]
   weather: CheckpointWeather | null
   risk: CheckpointRisk | null
@@ -88,32 +83,24 @@ export interface RouteSummary {
   duration_s: number
   miles_by_level: Record<LevelSlug | 'unknown', number>
   avg_risk: number
-  max_level: LevelSlug | null
   drivable: boolean
 }
 
-export type Criterion =
-  'no_travel_miles' | 'severe_miles' | 'high_miles' | 'avg_risk' | 'duration_s'
-
 export interface Comparison {
   route_id: string
-  criterion: Criterion | null
-  winner_value: number | null
-  other_value: number | null
+  /** "Fewer High miles than Route A: 0.0 mi vs 25.0 mi" */
   text: string
 }
 
 export interface Recommendation {
   route_id: string
   ranking: string[]
-  decided_by: Criterion | null
   comparisons: Comparison[]
   /** One sentence on how risk and travel time decided it (e.g. all routes tie on risk). */
   summary: string
 }
 
 export interface IntervalAnalysis {
-  interval_miles: number
   recommendation: Recommendation
   routes: Record<string, { summary: RouteSummary; checkpoints: Checkpoint[] }>
 }
@@ -138,26 +125,25 @@ export interface PlanResponse {
     destination: Place
     departure: string
     load_weight_lb: number
-    intervals_miles: number[]
     hours_of_service: boolean
   }
   routes: RouteOption[]
   analyses: Record<string, IntervalAnalysis>
   corridor: LonLat[][]
   /** Lattice the weather was fetched on; sent back so the heatmap reuses it. */
-  weather_grid: { lon_step: number; lat_step: number; max_offset_km: number }
+  weather_grid: { lon_step: number; lat_step: number }
   thresholds: Thresholds
   /** Present only in what-if mode: the weather in this plan is partly simulated. */
   scenario: Scenario | null
   warnings: string[]
-  stats: { weather_points: number; stale_points?: number; elapsed_ms?: number }
+  /** Diagnostics: forecast locations used, and how many were served stale. */
+  stats: { weather_points: number; stale_points: number }
 }
 
 export interface HeatmapResponse {
   points: LonLat[]
   /** Nodes lie on a regular lon/lat lattice with these steps (degrees). */
   grid: { lon_step: number; lat_step: number }
-  spacing_km: number
   buffer_km: number
   times: string[]
   wind_mph: Array<Array<number | null>>

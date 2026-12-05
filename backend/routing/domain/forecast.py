@@ -90,10 +90,3 @@ def sample_at(forecast: HourlyForecast, when: datetime) -> ForecastSample | None
         snow_in_hr=snow,
         temp_f=forecast.temp_f[i_inst],
     )
-
-
-def sample_hour_index(forecast: HourlyForecast, index: int) -> ForecastSample | None:
-    """Forecast at the series' ``index``-th timestamp (used by the heatmap grid)."""
-    if not 0 <= index < len(forecast.times):
-        return None
-    return sample_at(forecast, datetime.fromtimestamp(forecast.times[index], tz=UTC))

@@ -20,7 +20,7 @@ from .domain.naming import distinct_names
 from .domain.risk import Assessment, assess
 from .domain.routes import RouteCandidate, clean_via, select_distinct, via_points
 from .domain.sampling import ALLOWED_INTERVALS_MILES, Checkpoint, locate, sample_checkpoints
-from .domain.scenario import PRESETS, Storm, apply_storm, place_storm
+from .domain.scenario import Storm, apply_storm, place_storm
 from .domain.scoring import Recommendation, RouteScore, ScoredSegment, recommend, score_route
 from .domain.truck import StopKind, cap_speed, clock_s, hos_stops
 from .services import osrm, weather
@@ -139,10 +139,6 @@ class TripPlan:
     lattice: Lattice = FINE
     storm: Storm | None = None
     stale_points: int = 0
-
-    @property
-    def mid_lat(self) -> float:
-        return (self.request.origin.lat + self.request.destination.lat) / 2
 
 
 # --------------------------------------------------------------------------- routes
@@ -482,6 +478,3 @@ def build_heatmap(
     return Heatmap(
         grid=grid, times=times, cells=cells, storm=storm, stale_points=fetched.stale_points
     )
-
-
-SCENARIOS = tuple(PRESETS)

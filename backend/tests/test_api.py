@@ -198,8 +198,12 @@ class TestPlan:
         assert data["stats"]["weather_points"] > 0
         # Local time zone of each checkpoint, from Open-Meteo's timezone=auto.
         assert {c["timezone"] for c in cps} == {"America/Chicago"}
-        assert data["weather_grid"]["lon_step"] == data["weather_grid"]["lat_step"] == 0.1
-        assert data["weather_grid"]["max_offset_km"] == pytest.approx(7.0, abs=0.5)
+        assert data["weather_grid"] == {"lon_step": 0.1, "lat_step": 0.1}
+        # Only what the browser uses: no derivable or internal fields.
+        assert "elapsed_s" not in cps[0]
+        assert set(severe["risk"]) == {"level", "factors", "triggered_by", "load_rule"}
+        assert set(rec["comparisons"][0]) == {"route_id", "text"}
+        assert "max_level" not in summary
 
     def test_weather_locations_are_bounded(
         self, api: Client, departure: datetime, mocked: Any, settings: Any
@@ -397,7 +401,6 @@ class TestHeatmap:
             assert len(data[key]) == 49
             assert all(len(row) == n for row in data[key])
         assert max(max(row) for row in data["risk"]) == 3  # load-escalated wind band
-        assert data["spacing_km"] > 0
 
     def test_heatmap_grid_follows_the_plans_weather_grid(
         self, api: Client, departure: datetime, mocked: Any
@@ -410,7 +413,7 @@ class TestHeatmap:
                 "lines": [[list(p) for p in through(ORIGIN, DEST, steps=10)]],
                 "departure": departure.isoformat(),
                 "load_weight_lb": 42_000,
-                "weather_grid": {"lon_step": 0.4, "lat_step": 0.3, "max_offset_km": 24},
+                "weather_grid": {"lon_step": 0.4, "lat_step": 0.3},
             },
         )
         assert res.status_code == 200, res.content

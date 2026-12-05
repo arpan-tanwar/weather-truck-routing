@@ -42,10 +42,6 @@ class RiskLevel(IntEnum):
     def slug(self) -> str:
         return self.name.lower()
 
-    @classmethod
-    def from_slug(cls, slug: str) -> RiskLevel:
-        return cls[slug.upper()]
-
 
 _LABELS = {
     RiskLevel.LOW: "Low",
@@ -181,11 +177,6 @@ class Assessment:
     load_rule: LoadRule | None = None
     # Which inputs produced the final level ("wind", "rain", "snow", "load").
     triggered_by: tuple[str, ...] = field(default_factory=tuple)
-
-    @property
-    def base_level(self) -> RiskLevel:
-        """Level from weather alone, before load rules."""
-        return max(self.wind_level, self.rain_level, self.snow_level)
 
 
 def assess(conditions: Conditions, load_lb: float) -> Assessment:

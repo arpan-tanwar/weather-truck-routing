@@ -47,8 +47,6 @@ def route_json(route: RouteOption) -> dict[str, Any]:
     return {
         "id": route.id,
         "name": route.name,
-        "summary": c.summary,
-        "source": c.source,
         "tags": route.tags,
         "distance_mi": round(meters_to_miles(c.distance_m), 1),
         "drive_s": round(route.drive_s),
@@ -74,8 +72,6 @@ def checkpoint_json(item: AssessedCheckpoint) -> dict[str, Any]:
     if assessment is not None:
         risk = {
             "level": assessment.level.slug,
-            "score": int(assessment.level),
-            "label": assessment.level.label,
             "factors": {
                 "wind": assessment.wind_level.slug,
                 "rain": assessment.rain_level.slug,
@@ -93,7 +89,6 @@ def checkpoint_json(item: AssessedCheckpoint) -> dict[str, Any]:
         "eta": iso(cp.eta),
         # Local zone at the checkpoint ("America/Denver"), for showing its ETA.
         "timezone": item.timezone,
-        "elapsed_s": round(cp.elapsed_s),
         "segment_miles": [
             round(meters_to_miles(cp.segment_start_m), 2),
             round(meters_to_miles(cp.segment_end_m), 2),
@@ -123,7 +118,6 @@ def summary_json(score: RouteScore, rank: int) -> dict[str, Any]:
         "duration_s": round(score.duration_s),
         "miles_by_level": miles,
         "avg_risk": round(score.avg_risk, 2),
-        "max_level": score.max_level.slug if score.max_level is not None else None,
         "drivable": score.drivable,
     }
 
@@ -153,19 +147,10 @@ def recommendation_json(rec: Recommendation) -> dict[str, Any]:
                 f"{_fmt(comp.criterion, comp.winner_value)} vs "
                 f"{_fmt(comp.criterion, comp.other_value)}"
             )
-        comparisons.append(
-            {
-                "route_id": comp.other_route_id,
-                "criterion": comp.criterion,
-                "winner_value": comp.winner_value,
-                "other_value": comp.other_value,
-                "text": text,
-            }
-        )
+        comparisons.append({"route_id": comp.other_route_id, "text": text})
     return {
         "route_id": rec.route_id,
         "ranking": rec.ranking,
-        "decided_by": rec.decided_by,
         "comparisons": comparisons,
     }
 
@@ -232,7 +217,6 @@ def decisive_clause(comp: Comparison) -> str:
 def interval_json(analysis: IntervalAnalysis) -> dict[str, Any]:
     ranks = {rid: i + 1 for i, rid in enumerate(analysis.recommendation.ranking)}
     return {
-        "interval_miles": analysis.interval_miles,
         "recommendation": {
             **recommendation_json(analysis.recommendation),
             "summary": recommendation_summary(analysis),
@@ -259,14 +243,13 @@ def plan_json(plan: TripPlan) -> dict[str, Any]:
             },
             "departure": iso(req.departure),
             "load_weight_lb": req.load_lb,
-            "intervals_miles": list(req.intervals),
             "hours_of_service": req.hours_of_service,
         },
         "routes": [route_json(r) for r in plan.routes],
         "analyses": {str(a.interval_miles): interval_json(a) for a in plan.analyses},
         "corridor": [_line(line) for line in corridor_lines(plan.routes)],
         # Where weather was fetched (domain.lattice); echoed back for the heatmap.
-        "weather_grid": plan.lattice.as_dict(plan.mid_lat),
+        "weather_grid": plan.lattice.as_dict(),
         "thresholds": thresholds_as_dict(),
         "scenario": plan.storm.as_dict() if plan.storm else None,
         "warnings": plan.warnings,
@@ -279,7 +262,6 @@ def heatmap_json(heatmap: Heatmap) -> dict[str, Any]:
     return {
         "points": _line(heatmap.grid.points),
         "grid": {"lon_step": heatmap.grid.lon_step_deg, "lat_step": heatmap.grid.lat_step_deg},
-        "spacing_km": round(heatmap.grid.spacing_km, 2),
         "buffer_km": round(heatmap.grid.buffer_km, 1),
         "times": [iso(t) for t in heatmap.times],
         "wind_mph": [[_r(c.wind_mph, 1) for c in row] for row in heatmap.cells],

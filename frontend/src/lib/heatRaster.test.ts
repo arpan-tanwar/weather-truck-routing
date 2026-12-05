@@ -25,7 +25,6 @@ function grid(): HeatmapResponse {
   return {
     points,
     grid: { lon_step: 0.5, lat_step: 0.5 },
-    spacing_km: 55,
     buffer_km: 60,
     times: ['2030-01-01T00:00:00Z'],
     wind_mph: [points.map(() => 0)],

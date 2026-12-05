@@ -105,7 +105,6 @@ def test_summary_is_part_of_the_response() -> None:
 def test_full_tie_comparison_text() -> None:
     body = interval_json(analysis(("A", 4, [L]), ("B", 4, [L])))
     (comparison,) = body["recommendation"]["comparisons"]
-    assert comparison["criterion"] is None
     assert comparison["text"] == (
         "Ties with Route B on risk and travel time; Route A is listed first by its letter."
     )
