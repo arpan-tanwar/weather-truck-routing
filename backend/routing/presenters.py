@@ -143,7 +143,10 @@ def recommendation_json(rec: Recommendation) -> dict[str, Any]:
     comparisons = []
     for comp in rec.comparisons:
         if comp.criterion is None:
-            text = f"Tied with Route {comp.other_route_id} on every criterion."
+            text = (
+                f"Ties with Route {comp.other_route_id} on risk and travel time; "
+                f"Route {rec.route_id} is listed first by its letter."
+            )
         else:
             text = (
                 f"{COMPARISON_PHRASES[comp.criterion]} than Route {comp.other_route_id}: "
@@ -184,9 +187,18 @@ def recommendation_summary(analysis: IntervalAnalysis) -> str:
         return "Only one route exists between these points."
     if not any(c.criterion in RISK_CRITERIA for c in rec.comparisons):
         levels = {s.max_level for s in scores.values()}
-        if levels <= {RiskLevel.LOW, None}:
-            return "All routes are Low risk, so the fastest one is recommended."
-        return "All routes carry the same weather risk, so the fastest one is recommended."
+        same_risk = (
+            "All routes are Low risk"
+            if levels <= {RiskLevel.LOW, None}
+            else "All routes carry the same weather risk"
+        )
+        tied = [f"Route {c.other_route_id}" for c in rec.comparisons if c.criterion is None]
+        if tied:
+            return (
+                f"{same_risk}, and Route {rec.route_id} takes the same time as "
+                f"{' and '.join(tied)}, so it is listed first by its letter."
+            )
+        return f"{same_risk}, so the fastest one is recommended."
     fastest = min(scores.values(), key=lambda s: s.duration_s)
     extra_s = winner.duration_s - fastest.duration_s
     if fastest.route_id == rec.route_id or round(extra_s) <= 0:

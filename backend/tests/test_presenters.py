@@ -79,6 +79,17 @@ L, M, H, S, N = (
             "fewest such miles; consider leaving later.",
         ),
         ([("A", 4, [L])], "Only one route exists between these points."),
+        (
+            # A full tie, travel time included: "the fastest" would be wrong.
+            [("A", 4, [L, L]), ("B", 4, [L, L]), ("C", 5, [L, L])],
+            "All routes are Low risk, and Route A takes the same time as Route B, so it is "
+            "listed first by its letter.",
+        ),
+        (
+            [("A", 4, [M, L]), ("B", 4, [L, M]), ("C", 4, [M, L])],
+            "All routes carry the same weather risk, and Route A takes the same time as "
+            "Route B and Route C, so it is listed first by its letter.",
+        ),
     ],
 )
 def test_summary(routes: list[tuple[str, float, list[RiskLevel]]], expected: str) -> None:
@@ -89,3 +100,12 @@ def test_summary_is_part_of_the_response() -> None:
     body = interval_json(analysis(("A", 4, [L]), ("B", 5, [L])))
     assert body["recommendation"]["summary"].startswith("All routes are Low risk")
     assert body["recommendation"]["route_id"] == "A"
+
+
+def test_full_tie_comparison_text() -> None:
+    body = interval_json(analysis(("A", 4, [L]), ("B", 4, [L])))
+    (comparison,) = body["recommendation"]["comparisons"]
+    assert comparison["criterion"] is None
+    assert comparison["text"] == (
+        "Ties with Route B on risk and travel time; Route A is listed first by its letter."
+    )

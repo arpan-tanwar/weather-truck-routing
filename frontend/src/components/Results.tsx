@@ -16,7 +16,6 @@ function Recommendation({ analysis, plan }: { analysis: IntervalAnalysis; plan: 
   const route = plan.routes.find((r) => r.id === rec.route_id)
   const summary = analysis.routes[rec.route_id]?.summary
   if (!route || !summary) return null
-  const reasons = rec.comparisons.filter((c) => c.criterion !== null)
 
   return (
     <section
@@ -32,15 +31,12 @@ function Recommendation({ analysis, plan }: { analysis: IntervalAnalysis; plan: 
       <p className="rec-summary" data-testid="recommendation-summary">
         {rec.summary}
       </p>
-      {reasons.length > 0 && (
+      {rec.comparisons.length > 0 && (
         <ul className="rec-reasons">
-          {reasons.map((c) => (
+          {rec.comparisons.map((c) => (
             <li key={c.route_id}>{c.text}</li>
           ))}
         </ul>
-      )}
-      {rec.comparisons.some((c) => c.criterion === null) && (
-        <p className="rec-sub">Some routes tie on every criterion; the faster listing wins.</p>
       )}
     </section>
   )

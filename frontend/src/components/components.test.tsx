@@ -227,6 +227,41 @@ describe('Results', () => {
     ])
     expect(within(cards[0] as HTMLElement).getByText('Recommended')).toBeInTheDocument()
     expect(within(cards[2] as HTMLElement).getByText('25.0 mi')).toBeInTheDocument()
+    // Route A carries both tags the API sends.
+    expect(within(cards[2] as HTMLElement).getByText('Fastest')).toBeInTheDocument()
+    expect(within(cards[2] as HTMLElement).getByText('Shortest')).toBeInTheDocument()
+    expect(within(cards[0] as HTMLElement).queryByText('Shortest')).toBeNull()
+  })
+
+  it('lists a full tie as the API words it', () => {
+    const tied = makePlan()
+    const rec = tied.analyses['25']?.recommendation
+    if (!rec) throw new Error('fixture')
+    rec.comparisons = [
+      {
+        route_id: 'C',
+        criterion: null,
+        winner_value: null,
+        other_value: null,
+        text: 'Ties with Route C on risk and travel time; Route B is listed first by its letter.',
+      },
+    ]
+    render(
+      <Results
+        plan={tied}
+        interval={25}
+        onIntervalChange={vi.fn()}
+        selectedRouteId="B"
+        onSelectRoute={vi.fn()}
+        onFocusCheckpoint={vi.fn()}
+      />,
+    )
+    expect(
+      screen.getByText(
+        'Ties with Route C on risk and travel time; Route B is listed first by its letter.',
+      ),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/faster listing/)).toBeNull()
   })
 
   it('shows trip time with hours-of-service stops on the card', () => {

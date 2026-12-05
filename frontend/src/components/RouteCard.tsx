@@ -68,6 +68,7 @@ function RouteCardImpl({
             {recommended && <span className="flag flag-recommended">Recommended</span>}
             {flagged && <span className="flag flag-blocked">Not drivable</span>}
             {route.tags.includes('fastest') && <span className="flag">Fastest</span>}
+            {route.tags.includes('shortest') && <span className="flag">Shortest</span>}
           </span>
         </span>
         <span className="route-rank" aria-label={`Ranked ${summary.rank}`}>
