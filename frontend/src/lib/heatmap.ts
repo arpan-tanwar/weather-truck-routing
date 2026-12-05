@@ -2,10 +2,10 @@ import type { HeatmapResponse } from '../api/types'
 import { continuousScore, type HeatMetric } from './risk'
 
 /**
- * Score of one grid node at one hour on the continuous 0–5 risk scale.
- * For the composite metric the backend's level (which includes load rules) is
- * the floor and the strongest individual condition supplies the fraction, so
- * the gradient never contradicts the official classification.
+ * Score of one grid node at one hour on the 0–5 risk scale. Wind, rain and snow
+ * are continuous (the fraction is how far into its band the value is). The
+ * Risk metric is the backend's level itself (load rules included), a whole
+ * number, so the map shows exactly the official classification.
  */
 export function nodeScore(
   hm: HeatmapResponse,
@@ -24,16 +24,8 @@ export function nodeScore(
       return rain === null ? 0 : continuousScore(rain, t.rain)
     case 'snow':
       return snow === null ? 0 : continuousScore(snow, t.snow)
-    case 'risk': {
-      const level = hm.risk[hour]?.[i]
-      if (level === null || level === undefined) return 0
-      const strongest = Math.max(
-        wind === null ? 0 : continuousScore(wind, t.wind),
-        rain === null ? 0 : continuousScore(rain, t.rain),
-        snow === null ? 0 : continuousScore(snow, t.snow),
-      )
-      return Math.min(level + 0.999, Math.max(level, strongest))
-    }
+    case 'risk':
+      return hm.risk[hour]?.[i] ?? 0
   }
 }
 

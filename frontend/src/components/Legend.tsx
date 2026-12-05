@@ -20,7 +20,10 @@ function ticks(metric: HeatMetric, thresholds: Thresholds | null): string[] | nu
 
 function LegendImpl({ metric, thresholds, heatVisible, simulated = false }: Props) {
   const meta = METRICS.find((m) => m.id === metric)
-  const gradient = useMemo(() => legendGradient(), [])
+  const gradient = useMemo(
+    () => legendGradient(metric === 'risk' ? 'levels' : 'continuous'),
+    [metric],
+  )
   const labels = ticks(metric, thresholds)
   const title = metric === 'risk' ? 'Risk with your load' : `${meta?.label} (${meta?.unit})`
   return (

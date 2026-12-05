@@ -6,6 +6,7 @@ import {
   colorLut,
   heatColor,
   legendGradient,
+  levelColor,
   renderRaster,
   sampleScore,
 } from './heatRaster'
@@ -184,9 +185,54 @@ describe('heat colours', () => {
   })
 
   it('builds a LUT and a legend gradient from the same colours', () => {
-    const lut = colorLut(4)
+    const lut = colorLut('continuous', 4)
     expect(lut).toHaveLength(20)
     expect(Array.from(lut.slice(16, 19))).toEqual([0xa6, 0x4e, 0xe0])
     expect(legendGradient()).toMatch(/^linear-gradient\(to right, rgba\(/)
+  })
+})
+
+describe('risk level colours', () => {
+  const hex = ([r, g, b]: number[]) =>
+    `#${[r, g, b]
+      .map((v) =>
+        Math.round(v ?? 0)
+          .toString(16)
+          .padStart(2, '0'),
+      )
+      .join('')}`
+
+  it('gives every level one flat colour, never a blend of two', () => {
+    LEVELS.forEach((level, i) => {
+      for (const s of [i - 0.49, i, i + 0.49].filter((v) => v >= 0))
+        expect(hex(levelColor(s))).toBe(level.hex)
+    })
+    // Halfway between a Low and a Moderate node the colour is one of the two, not a mix.
+    expect([LEVELS[0]?.hex, LEVELS[1]?.hex]).toContain(hex(levelColor(0.5)))
+  })
+
+  it('steps the LUT at the halfway points between levels', () => {
+    const lut = colorLut('levels', 100) // 0.05 score units per entry
+    const at = (score: number) => Array.from(lut.slice(score * 20 * 4, score * 20 * 4 + 3))
+    expect(hex(at(0.45))).toBe(LEVELS[0]?.hex)
+    expect(hex(at(0.55))).toBe(LEVELS[1]?.hex)
+    expect(hex(at(3.45))).toBe(LEVELS[3]?.hex)
+    expect(hex(at(3.55))).toBe(LEVELS[4]?.hex)
+  })
+
+  it('renders a near-threshold Low node as Low', () => {
+    // The old blended scale showed a Low node with wind just under 25 mph in a
+    // Moderate tint; as a level it is plain Low.
+    const out = new Uint8ClampedArray(raster.width * raster.height * 4)
+    renderRaster(raster, new Float32Array(n).fill(0), colorLut('levels'), out)
+    const k = Array.from(raster.alpha).findIndex((a) => a > 0.999)
+    const o = (raster.offsets[k] ?? 0) * 4
+    expect(hex(Array.from(out.slice(o, o + 3)))).toBe(LEVELS[0]?.hex)
+  })
+
+  it('draws the legend as five hard-edged blocks', () => {
+    const gradient = legendGradient('levels')
+    expect(gradient.match(/rgba\(/g)).toHaveLength(10)
+    expect(gradient).toContain('20%, rgba(')
   })
 })

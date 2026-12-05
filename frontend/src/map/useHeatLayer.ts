@@ -31,7 +31,7 @@ export function useHeatLayer(
     [heatmap, corridor],
   )
   const scores = useMemo(() => (heatmap ? hourScores(heatmap, metric) : null), [heatmap, metric])
-  const lut = useMemo(() => colorLut(), [])
+  const lut = useMemo(() => colorLut(metric === 'risk' ? 'levels' : 'continuous'), [metric])
 
   useEffect(() => {
     const map = mapRef.current

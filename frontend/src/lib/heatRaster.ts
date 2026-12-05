@@ -460,25 +460,55 @@ export function heatColor(score: number): Rgba {
   return own
 }
 
+/** One flat colour per risk level: Low a faint wash, then stronger by level. */
+const LEVEL_ALPHA = [0.16, 0.56, 0.66, 0.76, 0.86]
+
+/**
+ * Colour for the Risk metric, where node values are whole levels (0–4). The
+ * field between nodes is still interpolated in space, but each pixel takes the
+ * colour of the *nearest level* with no cross-fade, so a colour on the map is
+ * always exactly one level: a Low node near a threshold never looks Moderate.
+ */
+export function levelColor(score: number): Rgba {
+  const level = Math.min(LEVELS.length - 1, Math.max(0, Math.round(score)))
+  return [...BAND_RGB[level]!, LEVEL_ALPHA[level]!]
+}
+
+/** Continuous metrics (wind, rain, snow) blend; the Risk metric is stepped by level. */
+export type ColorScale = 'continuous' | 'levels'
+
+const SCALES: Record<ColorScale, (score: number) => Rgba> = {
+  continuous: heatColor,
+  levels: levelColor,
+}
+
 /** Lookup table of `size` + 1 RGBA entries covering scores 0–5. */
-export function colorLut(size = 1024): Uint8ClampedArray {
+export function colorLut(scale: ColorScale = 'continuous', size = 1024): Uint8ClampedArray {
+  const color = SCALES[scale]
   const lut = new Uint8ClampedArray((size + 1) * 4)
   for (let i = 0; i <= size; i++) {
-    const [r, g, b, a] = heatColor((i / size) * SCORE_MAX)
+    const [r, g, b, a] = color((i / size) * SCORE_MAX)
     lut.set([r, g, b, Math.round(a * 255)], i * 4)
   }
   return lut
 }
 
+const rgba = ([r, g, b, a]: Rgba) =>
+  `rgba(${Math.round(r)},${Math.round(g)},${Math.round(b)},${a.toFixed(2)})`
+
 /** CSS gradient for the legend, built from the same colour function as the map. */
-export function legendGradient(): string {
+export function legendGradient(scale: ColorScale = 'continuous'): string {
+  if (scale === 'levels') {
+    // Five equal blocks, one per level, with hard edges.
+    const stops = LEVELS.map((_, i) => {
+      const c = rgba(levelColor(i))
+      return `${c} ${i * 20}%, ${c} ${(i + 1) * 20}%`
+    })
+    return `linear-gradient(to right, ${stops.join(', ')})`
+  }
   const stops: string[] = []
   for (let i = 0; i <= 80; i++) {
-    const score = (i / 80) * SCORE_MAX
-    const [r, g, b, a] = heatColor(score)
-    stops.push(
-      `rgba(${Math.round(r)},${Math.round(g)},${Math.round(b)},${a.toFixed(2)}) ${(i / 80) * 100}%`,
-    )
+    stops.push(`${rgba(heatColor((i / 80) * SCORE_MAX))} ${(i / 80) * 100}%`)
   }
   return `linear-gradient(to right, ${stops.join(', ')})`
 }

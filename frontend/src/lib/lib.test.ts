@@ -229,11 +229,17 @@ describe('time zone labels', () => {
 describe('heatmap', () => {
   const hm = makeHeatmap()
 
-  it('scores composite risk with the backend level as floor', () => {
-    expect(nodeScore(hm, 'risk', 0, 1)).toBeGreaterThanOrEqual(3) // load-escalated Severe
-    expect(nodeScore(hm, 'risk', 0, 1)).toBeLessThan(4)
-    expect(nodeScore(hm, 'risk', 30, 1)).toBeGreaterThanOrEqual(2)
+  it('scores the Risk metric as the backend level itself', () => {
+    expect(nodeScore(hm, 'risk', 0, 1)).toBe(3) // load-escalated Severe, no fraction
+    expect(nodeScore(hm, 'risk', 30, 1)).toBe(2)
+    expect(nodeScore(hm, 'risk', 0, 0)).toBe(0)
     expect(nodeScore(hm, 'risk', 0, 2)).toBe(0) // no data
+    // Wind 24.9 mph is Low: the Risk layer says Low, not "almost Moderate".
+    const nearThreshold = makeHeatmap()
+    nearThreshold.wind_mph[0] = [24.9, 40, null]
+    nearThreshold.risk[0] = [0, 3, null]
+    expect(nodeScore(nearThreshold, 'risk', 0, 0)).toBe(0)
+    expect(nodeScore(nearThreshold, 'wind', 0, 0)).toBeGreaterThan(0.99) // wind layer: a gradient
     expect(Math.floor(nodeScore(hm, 'wind', 0, 1))).toBe(2)
     expect(nodeScore(hm, 'rain', 0, 1)).toBeCloseTo(0.5)
     expect(nodeScore(hm, 'snow', 0, 1)).toBe(0)
@@ -246,8 +252,8 @@ describe('heatmap', () => {
     expect(scores[0]?.[1]).toBeCloseTo(2.5) // 40 mph: halfway through High (35–45)
     expect(scores[0]?.[2]).toBeNaN()
     const risk = hourScores(hm, 'risk')
-    expect(Math.floor(risk[0]?.[1] ?? 0)).toBe(3) // backend level (load rule) is the floor
-    expect(Math.floor(risk[30]?.[1] ?? 0)).toBe(2)
+    expect(risk[0]?.[1]).toBe(3) // backend level, load rule included
+    expect(risk[30]?.[1]).toBe(2)
   })
 })
 
