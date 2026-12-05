@@ -240,32 +240,39 @@ export function TripForm({ busy, onSubmit, search, now = () => new Date() }: Pro
           : `Weight must be between 0 and ${formatWeight(MAX_LOAD)}.`}
       </p>
 
-      <label className="toggle hos-toggle">
-        <input
-          type="checkbox"
-          name="hours_of_service"
-          checked={hos}
-          onChange={(e) => setHos(e.target.checked)}
-          aria-describedby="hos-hint"
-        />
-        <span>Hours-of-service rest stops</span>
-      </label>
-      <p id="hos-hint" className="hint">
-        {hos
-          ? 'Solo driver: 30-min break after 8 h of driving, 10-h rest after 11 h.'
-          : 'Off: non-stop driving, as with a team of two drivers.'}
-      </p>
-
-      <details className="whatif" data-active={scenario !== 'off'}>
+      {/* Extras stay folded away; the summary says what is in force. */}
+      <details className="options" data-active={scenario !== 'off'}>
         <summary>
-          What-if: simulate a storm
-          {scenario !== 'off' && (
-            <span className="whatif-on">{SCENARIOS.find((o) => o.id === scenario)?.label} on</span>
-          )}
+          Trip options
+          <span className="options-state" data-testid="options-state">
+            {hos ? 'Rest stops' : 'Non-stop'}
+            {scenario !== 'off' &&
+              ` · ${SCENARIOS.find((o) => o.id === scenario)?.label ?? ''} simulated`}
+          </span>
         </summary>
+
+        <label className="toggle">
+          <input
+            type="checkbox"
+            name="hours_of_service"
+            checked={hos}
+            onChange={(e) => setHos(e.target.checked)}
+            aria-describedby="hos-hint"
+          />
+          <span>Hours-of-service rest stops</span>
+        </label>
+        <p id="hos-hint" className="hint">
+          {hos
+            ? 'Solo driver: 30-min break after 8 h of driving, 10-h rest after 11 h.'
+            : 'Off: non-stop driving, as with a team of two drivers.'}
+        </p>
+
+        <p className="options-label" id="whatif-label">
+          What-if storm
+        </p>
         <p className="hint" id="whatif-hint">
-          Calm day? Overlay a synthetic storm on the real forecast, halfway along the fastest route
-          when the truck gets there, to see the risk rules at work. Results are marked simulated.
+          Overlay a synthetic storm on the real forecast, halfway along the fastest route when the
+          truck gets there, to see the risk rules at work. Results are marked simulated.
         </p>
         <div
           className="segmented whatif-options"

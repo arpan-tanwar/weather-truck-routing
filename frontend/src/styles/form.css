@@ -238,10 +238,6 @@ input[type='number'] {
   font-size: 0.76rem;
 }
 
-.hos-toggle {
-  margin-top: 2px;
-}
-
 .form-actions {
   display: flex;
   align-items: center;
@@ -249,48 +245,53 @@ input[type='number'] {
 }
 
 /* What-if storm (demo mode) ------------------------------------------------ */
-.whatif {
-  border: 1px dashed var(--line-strong);
+.options {
+  border: 1px solid var(--line);
   border-radius: var(--radius-md);
   padding: 0 12px;
 }
 
-.whatif[data-active='true'] {
-  border-style: solid;
+/* A simulated storm is never hidden: the folded box is tinted while one is on. */
+.options[data-active='true'] {
   border-color: color-mix(in srgb, var(--risk-moderate) 70%, transparent);
   background: color-mix(in srgb, var(--risk-moderate) 7%, transparent);
 }
 
-.whatif summary {
+.options summary {
   display: flex;
   align-items: center;
   gap: 8px;
   min-height: 44px;
   cursor: pointer;
   font-size: 0.86rem;
-  font-weight: 500;
+  font-weight: 600;
   color: var(--text-muted);
 }
 
-.whatif summary:hover,
-.whatif[open] summary {
+.options summary:hover,
+.options[open] summary {
   color: var(--text);
 }
 
-.whatif-on {
+.options-state {
   margin-left: auto;
-  padding: 1px 8px;
-  border-radius: 999px;
-  background: var(--risk-moderate);
-  color: #2b2100;
-  font-size: 0.74rem;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  color: var(--text-faint);
+  font-size: 0.78rem;
+  font-weight: 500;
 }
 
-.whatif .hint {
+.options[data-active='true'] .options-state {
+  color: var(--text);
+}
+
+.options .hint {
   margin: 0 0 10px;
+}
+
+.options-label {
+  margin-top: 4px;
+  font-size: 0.84rem;
+  font-weight: 600;
 }
 
 .whatif-options {

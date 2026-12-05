@@ -127,7 +127,10 @@ describe('TripForm', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Try Dallas to Denver' }))
     await userEvent.click(screen.getByRole('button', { name: 'Plan routes' }))
     expect(onSubmit.mock.calls[0]?.[0].hours_of_service).toBe(true)
+    expect(screen.getByTestId('options-state')).toHaveTextContent('Rest stops')
+    await userEvent.click(screen.getByText('Trip options'))
     await userEvent.click(screen.getByRole('checkbox', { name: 'Hours-of-service rest stops' }))
+    expect(screen.getByTestId('options-state')).toHaveTextContent('Non-stop')
     await userEvent.click(screen.getByRole('button', { name: 'Plan routes' }))
     expect(onSubmit.mock.calls[1]?.[0].hours_of_service).toBe(false)
   })
@@ -240,9 +243,6 @@ describe('Results', () => {
     rec.comparisons = [
       {
         route_id: 'C',
-        criterion: null,
-        winner_value: null,
-        other_value: null,
         text: 'Ties with Route C on risk and travel time; Route B is listed first by its letter.',
       },
     ]
@@ -527,14 +527,15 @@ describe('what-if storm', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Plan routes' }))
     expect(onSubmit.mock.calls[0]?.[0]).not.toHaveProperty('scenario')
 
-    await userEvent.click(screen.getByText('What-if: simulate a storm'))
+    await userEvent.click(screen.getByText('Trip options'))
     const group = screen.getByRole('radiogroup', { name: 'Simulated storm' })
     expect(within(group).getByRole('radio', { name: 'Off' })).toHaveAttribute(
       'aria-checked',
       'true',
     )
     await userEvent.click(within(group).getByRole('radio', { name: 'Blizzard' }))
-    expect(screen.getByText('Blizzard on')).toBeInTheDocument()
+    // Shown in the summary, so it stays visible when the options are folded.
+    expect(screen.getByTestId('options-state')).toHaveTextContent('Rest stops · Blizzard simulated')
     await userEvent.click(screen.getByRole('button', { name: 'Plan routes' }))
     expect(onSubmit.mock.calls[1]?.[0].scenario).toBe('snow')
   })

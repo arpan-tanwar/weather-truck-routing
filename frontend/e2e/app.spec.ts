@@ -41,7 +41,7 @@ async function planDallasDenver(page: Page, load = '34000') {
 async function planWhatIf(page: Page, storm: 'Windstorm' | 'Downpour' | 'Blizzard') {
   await page.goto('/')
   await page.getByRole('button', { name: 'Try Dallas to Denver' }).click()
-  await page.getByText('What-if: simulate a storm').click()
+  await page.getByText('Trip options').click()
   await page.getByRole('radio', { name: storm, exact: true }).click()
   const planResponse = page.waitForResponse((r) => r.url().includes('/api/routes/plan'))
   const heatResponse = page.waitForResponse((r) => r.url().includes('/api/heatmap'), {
