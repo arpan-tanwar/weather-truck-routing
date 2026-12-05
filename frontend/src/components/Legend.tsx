@@ -7,6 +7,8 @@ interface Props {
   metric: HeatMetric
   thresholds: Thresholds | null
   heatVisible: boolean
+  /** The plan overlays a what-if storm (phones show this here, not as a banner). */
+  simulated?: boolean
 }
 
 /** Tick labels at the band boundaries (0, Moderate, High, Severe, No Travel). */
@@ -16,13 +18,18 @@ function ticks(metric: HeatMetric, thresholds: Thresholds | null): string[] | nu
   return ['0', ...thresholds[metric].map((t) => `${t.inclusive ? '' : '>'}${fmt(t.value)}`)]
 }
 
-function LegendImpl({ metric, thresholds, heatVisible }: Props) {
+function LegendImpl({ metric, thresholds, heatVisible, simulated = false }: Props) {
   const meta = METRICS.find((m) => m.id === metric)
   const gradient = useMemo(() => legendGradient(), [])
   const labels = ticks(metric, thresholds)
   const title = metric === 'risk' ? 'Risk with your load' : `${meta?.label} (${meta?.unit})`
   return (
     <aside className="legend" aria-label="Map legend">
+      {simulated && (
+        <p className="legend-sim" data-testid="legend-sim">
+          Simulated weather
+        </p>
+      )}
       <ul className="legend-levels" aria-label="Checkpoint risk levels">
         {LEVELS.map((l) => (
           <li key={l.slug} data-level={l.slug}>

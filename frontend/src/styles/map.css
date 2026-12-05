@@ -2,10 +2,11 @@
    MapLibre's own stylesheet loads later with the map chunk, hence a few !important. */
 
 .truck-marker {
+  position: relative;
   display: grid;
   place-items: center;
-  width: 30px;
-  height: 30px;
+  width: 26px;
+  height: 26px;
   border-radius: 50%;
   background: var(--panel-solid);
   color: var(--text);
@@ -15,24 +16,19 @@
   transition: box-shadow 0.2s;
 }
 
+/* The pin's tip marks the truck's exact position. */
+.truck-marker::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: -10px;
+  translate: -50% 0;
+  border: 5px solid transparent;
+  border-top: 6px solid var(--truck-ring, var(--accent));
+}
+
 .truck-marker[data-status='arrived'] {
   opacity: 0.8;
-}
-
-.endpoint-marker {
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  border: 3px solid var(--panel-solid);
-  box-shadow: 0 2px 8px rgb(0 0 0 / 0.4);
-}
-
-.endpoint-origin {
-  background: var(--text);
-}
-
-.endpoint-destination {
-  background: var(--accent);
 }
 
 /* Hours-of-service stop on the selected route: Z = 10 h rest, B = 30 min break. */
@@ -125,7 +121,7 @@
 }
 
 .cp-popup-grid div[data-level]:not([data-level='low']) dd {
-  color: var(--chip);
+  color: var(--chip-text);
   font-weight: 700;
 }
 
@@ -161,4 +157,16 @@
 
 .maplibregl-ctrl-attrib {
   font-size: 10px;
+}
+
+@media (max-width: 899px) {
+  .maplibregl-ctrl-group button {
+    width: 44px;
+    height: 44px;
+  }
+
+  .maplibregl-popup-close-button {
+    min-width: 44px;
+    min-height: 44px;
+  }
 }

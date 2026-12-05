@@ -90,16 +90,43 @@
   color: var(--text-muted);
 }
 
+.legend-sim {
+  display: none;
+}
+
+/* Phones: a compact legend that keeps its words. The five levels become equal
+   columns (glyph over name) as wide as the heat bar below, so they also label
+   its five bands. */
 @media (max-width: 899px) {
   .legend {
     top: 8px;
     left: 8px;
     right: auto;
+    width: 214px;
     padding: 6px 8px;
   }
 
   .legend-levels {
-    gap: 8px;
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 0;
+  }
+
+  .legend-levels li {
+    grid-template-columns: none;
+    justify-items: center;
+    row-gap: 1px;
+  }
+
+  .legend-swatch {
+    font-size: 0.86rem;
+  }
+
+  .legend-label {
+    font-family: var(--font-display);
+    font-size: 0.66rem;
+    font-weight: 600;
+    white-space: nowrap;
   }
 
   .legend-note {
@@ -111,14 +138,26 @@
     padding-top: 6px;
   }
 
-  .legend-label {
-    font-size: 0.72rem;
-  }
-}
-
-@media (max-width: 420px) {
-  .legend-label,
+  /* The level columns above already name the bands. */
   .heat-ticks-bands {
     display: none;
+  }
+
+  .legend-sim {
+    display: block;
+    margin: 0 -8px 6px;
+    margin-top: -6px;
+    padding: 3px 8px 3px 16px;
+    border-radius: var(--radius-md) var(--radius-md) 0 0;
+    font-family: var(--font-display);
+    font-size: 0.7rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: #2b2100;
+    background:
+      repeating-linear-gradient(-45deg, #2b2100 0 4px, transparent 4px 8px) left / 8px 100%
+        no-repeat,
+      var(--risk-moderate);
   }
 }
