@@ -202,19 +202,43 @@ class TestOsrm:
         assert route.call_count == 1
 
     @respx.mock
-    def test_no_route(self) -> None:
+    @pytest.mark.parametrize("code", ["NoRoute", "NoSegment", "NoMatch"])
+    def test_no_route_codes_are_explained_in_our_words(self, code: str) -> None:
         respx.get(url__startswith=OSRM).mock(
-            return_value=httpx.Response(400, json={"code": "NoRoute", "message": "Impossible"})
+            return_value=httpx.Response(
+                400, json={"code": code, "message": "Impossible route between points"}
+            )
         )
-        with pytest.raises(osrm.NoRouteError, match="Impossible"):
+        with pytest.raises(osrm.NoRouteError) as info:
+            osrm.fetch_routes([(0, 0), (1, 1)], alternatives=True)
+        assert str(info.value).startswith(osrm.NO_ROAD_ROUTE)
+        assert "Impossible" not in str(info.value)
+
+    @respx.mock
+    @pytest.mark.parametrize("code", sorted(osrm.REQUEST_ERROR_CODES))
+    def test_request_error_codes(self, code: str) -> None:
+        respx.get(url__startswith=OSRM).mock(
+            return_value=httpx.Response(400, json={"code": code, "message": "raw text"})
+        )
+        with pytest.raises(osrm.RoutingRequestError) as info:
+            osrm.fetch_routes([(0, 0), (1, 1)], alternatives=True)
+        assert info.value.code == code
+        assert "raw text" not in str(info.value)
+
+    @respx.mock
+    def test_unknown_code(self) -> None:
+        respx.get(url__startswith=OSRM).mock(
+            return_value=httpx.Response(400, json={"code": "Surprise", "message": "raw"})
+        )
+        with pytest.raises(ExternalServiceError, match="unexpected response code 'Surprise'"):
             osrm.fetch_routes([(0, 0), (1, 1)], alternatives=True)
 
     @respx.mock
-    def test_unexpected_code(self) -> None:
+    def test_ok_without_routes_is_no_route(self) -> None:
         respx.get(url__startswith=OSRM).mock(
-            return_value=httpx.Response(400, json={"code": "InvalidQuery"})
+            return_value=httpx.Response(200, json={"code": "Ok", "routes": []})
         )
-        with pytest.raises(ExternalServiceError):
+        with pytest.raises(osrm.NoRouteError):
             osrm.fetch_routes([(0, 0), (1, 1)], alternatives=True)
 
     @respx.mock

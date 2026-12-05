@@ -20,7 +20,7 @@ from .domain.units import METERS_PER_MILE
 from .serializers import GeocodeQuerySerializer, HeatmapRequestSerializer, PlanRequestSerializer
 from .services import geocoding
 from .services.http import ExternalServiceError
-from .services.osrm import NoRouteError
+from .services.osrm import NoRouteError, RoutingRequestError
 
 logger = logging.getLogger(__name__)
 
@@ -144,6 +144,9 @@ class PlanView(APIView):
             return Response({exc.field: [exc.message]}, status=status.HTTP_400_BAD_REQUEST)
         except NoRouteError as exc:
             return error("no_route", str(exc), status.HTTP_422_UNPROCESSABLE_ENTITY)
+        except RoutingRequestError as exc:
+            logger.warning("OSRM refused the request: %s", exc.code)
+            return error("routing_rejected", str(exc), status.HTTP_502_BAD_GATEWAY)
         except ExternalServiceError as exc:
             return upstream_error(exc)
         body = presenters.plan_json(plan)

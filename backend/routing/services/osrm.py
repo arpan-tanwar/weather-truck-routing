@@ -13,7 +13,6 @@ from ..domain.routes import RouteCandidate, RouteSource
 from .http import ExternalServiceError, cache_key, cached, get_json
 
 ROUTE_CACHE_TTL_S = 6 * 3600
-NO_ROUTE_CODES = frozenset({"NoRoute", "NoSegment", "NoMatch"})
 # OSRM never answers "no route" for points on unconnected road networks: it
 # snaps each coordinate to the nearest road it *can* connect, which for
 # New York → London is a road in Lisbon. The snap distance it reports per
@@ -22,9 +21,46 @@ NO_ROUTE_CODES = frozenset({"NoRoute", "NoSegment", "NoMatch"})
 MAX_ENDPOINT_SNAP_M = 5_000.0
 NO_ROAD_ROUTE = "No drivable road route found between these places."
 
+# OSRM's error codes (https://project-osrm.org/docs/v5.24.0/api/#responses) in our
+# words; its own messages ("Impossible route between points") never reach users.
+# These say the trip itself cannot be driven → NoRouteError (422 "no_route").
+NO_ROUTE_REASONS = {
+    "NoRoute": "No road connects them (for example, one of them is on an island).",
+    "NoSegment": "One of them is too far from any road the routing engine knows.",
+    "NoMatch": "No road connects them.",
+}
+# These say the request was malformed or the server cannot serve it →
+# RoutingRequestError (502 "routing_rejected").
+REQUEST_ERROR_CODES = frozenset(
+    {
+        "InvalidUrl",
+        "InvalidService",
+        "InvalidVersion",
+        "InvalidOptions",
+        "InvalidQuery",
+        "InvalidValue",
+        "TooBig",
+        "NoTable",
+        "NoTrips",
+        "NotImplemented",
+        "DisabledDataset",
+    }
+)
+
 
 class NoRouteError(Exception):
     """OSRM could not connect the given points by road."""
+
+
+class RoutingRequestError(Exception):
+    """OSRM refused the request itself (an error code that is not about the trip)."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(
+            f"The routing engine could not process this trip ({code}). "
+            "Try places a little closer to a road, or try again later."
+        )
+        self.code = code
 
 
 def _endpoint_snap_error(data: dict[str, Any]) -> str | None:
@@ -139,10 +175,14 @@ def fetch_routes(waypoints: Sequence[LonLat], *, alternatives: bool) -> list[Rou
 
     data = cached(cache_key("osrm", [url, params]), ROUTE_CACHE_TTL_S, load)
     code = data.get("code")
-    if code in NO_ROUTE_CODES:
-        raise NoRouteError(data.get("message") or "No drivable route between these points")
-    if code != "Ok" or not data.get("routes"):
-        raise ExternalServiceError("OSRM", data.get("message") or f"unexpected response {code!r}")
+    if code in NO_ROUTE_REASONS:
+        raise NoRouteError(f"{NO_ROAD_ROUTE} {NO_ROUTE_REASONS[code]}")
+    if code in REQUEST_ERROR_CODES:
+        raise RoutingRequestError(code)
+    if code != "Ok":
+        raise ExternalServiceError("OSRM", f"unexpected response code {code!r}")
+    if not data.get("routes"):
+        raise NoRouteError(f"{NO_ROAD_ROUTE} {NO_ROUTE_REASONS['NoRoute']}")
     if (problem := _endpoint_snap_error(data)) is not None:
         raise NoRouteError(problem)
     via = len(waypoints) > 2

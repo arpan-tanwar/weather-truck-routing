@@ -296,13 +296,34 @@ class TestPlan:
         }
 
     def test_no_route(self, api: Client, departure: datetime) -> None:
+        """Dallas → Honolulu: OSRM's raw "Impossible route" text never reaches the user."""
         with respx.mock:
             respx.get(url__startswith=OSRM).mock(
-                return_value=httpx.Response(400, json={"code": "NoRoute", "message": "No route"})
+                return_value=httpx.Response(
+                    400, json={"code": "NoRoute", "message": "Impossible route between points"}
+                )
             )
             res = post(api, PLAN, body(departure))
         assert res.status_code == 422
-        assert res.json()["error"] == "no_route"
+        assert res.json() == {
+            "error": "no_route",
+            "detail": "No drivable road route found between these places. No road connects "
+            "them (for example, one of them is on an island).",
+        }
+
+    def test_routing_request_rejected(self, api: Client, departure: datetime) -> None:
+        with respx.mock:
+            respx.get(url__startswith=OSRM).mock(
+                return_value=httpx.Response(
+                    400, json={"code": "InvalidQuery", "message": "Query string malformed"}
+                )
+            )
+            res = post(api, PLAN, body(departure))
+        assert res.status_code == 502
+        data = res.json()
+        assert data["error"] == "routing_rejected"
+        assert "(InvalidQuery)" in data["detail"]
+        assert "malformed" not in data["detail"]
 
     def test_impossible_trip_is_no_route_not_a_plan(self, api: Client, departure: datetime) -> None:
         """OSRM snaps an unreachable endpoint onto a far-away road and answers 'Ok'."""

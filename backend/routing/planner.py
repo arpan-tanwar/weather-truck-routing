@@ -167,7 +167,7 @@ def _fetch_via(via: LonLat, origin: LonLat, destination: LonLat) -> RouteCandida
         routes = [
             as_truck(r) for r in osrm.fetch_routes([origin, via, destination], alternatives=False)
         ]
-    except (osrm.NoRouteError, ExternalServiceError) as exc:
+    except (osrm.NoRouteError, osrm.RoutingRequestError, ExternalServiceError) as exc:
         logger.info("via route through %s skipped: %s", via, exc)
         return None
     if routes[0].uses_ferry:
@@ -336,8 +336,6 @@ def plan_trip(
     """
     now = now or datetime.now(UTC)
     routes = build_route_options(request.origin.lonlat, request.destination.lonlat)
-    if not routes:
-        raise osrm.NoRouteError("No drivable route between these points")
 
     warnings: list[str] = []
     if len(routes) < WANTED_ROUTES:
