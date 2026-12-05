@@ -54,6 +54,12 @@
   white-space: nowrap;
 }
 
+.readout-zone {
+  color: var(--text-faint);
+  font-size: 0.76rem;
+  white-space: nowrap;
+}
+
 .readout-offset {
   font-family: var(--font-display);
   font-weight: 600;

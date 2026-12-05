@@ -88,7 +88,7 @@ function RouteCardImpl({
         </div>
         <div>
           <dt>Arrives</dt>
-          <dd>{formatDayClockZone(arrival)}</dd>
+          <dd>{formatDayClockZone(arrival, checkpoints.at(-1)?.timezone)}</dd>
         </div>
       </dl>
 

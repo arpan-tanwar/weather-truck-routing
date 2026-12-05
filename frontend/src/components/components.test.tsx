@@ -376,6 +376,17 @@ describe('CheckpointList', () => {
     fireEvent.click(rows[1] as HTMLElement)
     expect(onFocus).toHaveBeenCalledWith(rainy)
   })
+
+  it("shows each ETA in that place's own time zone", () => {
+    const cps = makeCheckpoints(['low', 'low', 'low'])
+    if (!cps[1]) throw new Error('fixture')
+    cps[1].timezone = 'America/Denver' // 13:00 UTC
+    render(<CheckpointList checkpoints={cps} onFocus={vi.fn()} />)
+    const rows = screen.getAllByRole('button')
+    expect(rows[0]).toHaveTextContent('Tue, 6:00 AM CST') // Dallas-like, 12:00 UTC
+    expect(rows[1]).toHaveTextContent('Tue, 6:00 AM MST') // Denver, an hour later
+    expect(screen.getByText("ETAs in each place's local time")).toBeInTheDocument()
+  })
 })
 
 describe('RiskBar', () => {

@@ -1,5 +1,5 @@
 import type { Checkpoint } from '../api/types'
-import { formatDayClock, formatRate, localTimeZoneLabel } from '../lib/format'
+import { formatDayClockZone, formatRate } from '../lib/format'
 import { LevelChip } from './LevelChip'
 
 interface Props {
@@ -19,16 +19,15 @@ function weatherSummary(cp: Checkpoint): string {
 
 /** Keyboard-reachable equivalent of the map's checkpoint markers. */
 export function CheckpointList({ checkpoints, onFocus }: Props) {
-  const zone = localTimeZoneLabel(checkpoints[0]?.eta)
   return (
     <>
-      <p className="checkpoint-zone">ETAs in your time zone ({zone})</p>
+      <p className="checkpoint-zone">ETAs in each place's local time</p>
       <ol className="checkpoint-list" aria-label="Checkpoints">
         {checkpoints.map((cp) => (
           <li key={cp.index}>
             <button type="button" className="checkpoint-row" onClick={() => onFocus(cp)}>
               <span className="cp-mile">{cp.mile.toFixed(0)} mi</span>
-              <span className="cp-eta">{formatDayClock(cp.eta)}</span>
+              <span className="cp-eta">{formatDayClockZone(cp.eta, cp.timezone)}</span>
               <LevelChip level={cp.risk?.level ?? null} compact />
               <span className="cp-weather">{weatherSummary(cp)}</span>
             </button>

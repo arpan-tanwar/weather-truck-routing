@@ -73,9 +73,11 @@ function Readout({
   const status = statusText(pos, routeId)
   return (
     <div className="timeline-readout" aria-live="off">
-      <span className="readout-time" data-testid="timeline-time">
+      {/* One zone for the whole timeline (the viewer's), unlike checkpoint ETAs. */}
+      <span className="readout-time" data-testid="timeline-time" title="Your time zone">
         {formatDayClockZone(iso)}
       </span>
+      <span className="readout-zone">your time</span>
       <span className="readout-offset">+{hour} h</span>
       <span className="readout-status" data-testid="timeline-status">
         {status}

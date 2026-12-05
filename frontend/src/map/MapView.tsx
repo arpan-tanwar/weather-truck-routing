@@ -189,7 +189,7 @@ function MapViewImpl({
   }, [checkpoints, styleVersion])
 
   useTripFit(mapRef, plan, userMovedRef)
-  useStopMarkers(mapRef, stops)
+  useStopMarkers(mapRef, stops, checkpoints)
   useHeatLayer(mapRef, styleVersion, {
     heatmap,
     corridor: plan?.corridor,

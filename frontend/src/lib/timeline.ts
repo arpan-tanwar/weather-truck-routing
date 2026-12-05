@@ -162,3 +162,12 @@ export function riskRibbon(
     return p && p.status === 'enroute' ? p.level : null
   })
 }
+
+/** The time zone of the checkpoint nearest ``mile`` (for a rest stop's times). */
+export function zoneAtMile(checkpoints: readonly Checkpoint[], mile: number): string | null {
+  let best: Checkpoint | undefined
+  for (const cp of checkpoints) {
+    if (!best || Math.abs(cp.mile - mile) < Math.abs(best.mile - mile)) best = cp
+  }
+  return best?.timezone ?? null
+}

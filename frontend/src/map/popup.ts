@@ -38,7 +38,7 @@ export function checkpointPopup(cp: Checkpoint, routeId: string): HTMLElement {
   )
   root.append(head)
 
-  root.append(el('p', 'cp-popup-eta', `ETA ${formatDayClockZone(cp.eta)}`))
+  root.append(el('p', 'cp-popup-eta', `ETA ${formatDayClockZone(cp.eta, cp.timezone)}`))
 
   const risk = cp.risk
   if (!risk || !cp.weather) {
@@ -76,7 +76,9 @@ export function checkpointPopup(cp: Checkpoint, routeId: string): HTMLElement {
       : `${info.label} because of ${risk.triggered_by.map((f) => FACTOR_LABEL[f] ?? f).join(' and ')}.`
   root.append(el('p', 'cp-popup-why', why))
   if (risk.load_rule) root.append(el('p', 'cp-popup-rule', risk.load_rule))
-  root.append(el('p', 'cp-popup-note', forecastTiming(w.valid_time, w.precip_hour_end)))
+  root.append(
+    el('p', 'cp-popup-note', forecastTiming(w.valid_time, w.precip_hour_end, cp.timezone)),
+  )
   return root
 }
 
@@ -85,9 +87,14 @@ export function checkpointPopup(cp: Checkpoint, routeId: string): HTMLElement {
  * the hourly value nearest the ETA; rain and snow are the totals for the hour
  * that contains the ETA (Open-Meteo stamps a total with the hour it ends).
  */
-export function forecastTiming(validTime: string, precipHourEnd: string): string {
+export function forecastTiming(
+  validTime: string,
+  precipHourEnd: string,
+  zone?: string | null,
+): string {
   return (
-    `Wind, gusts and temperature: forecast for ${formatDayClockZone(validTime)}. ` +
-    `Rain and snow: totals for ${formatHourWindow(precipHourEnd)}. Gusts are shown for context only.`
+    `Wind, gusts and temperature: forecast for ${formatDayClockZone(validTime, zone)}. ` +
+    `Rain and snow: totals for ${formatHourWindow(precipHourEnd, zone)}. ` +
+    'Gusts are shown for context only.'
   )
 }

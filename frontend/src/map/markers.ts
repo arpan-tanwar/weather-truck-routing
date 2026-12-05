@@ -12,14 +12,14 @@ export function truckElement(): HTMLDivElement {
 }
 
 /** DOM for a hours-of-service stop: Z = 10 h rest, B = 30 min break. */
-export function stopElement(stop: RouteStop): HTMLDivElement {
+export function stopElement(stop: RouteStop, zone?: string | null): HTMLDivElement {
   const el = document.createElement('div')
   el.className = `stop-marker stop-${stop.kind}`
   el.dataset.testid = 'stop-marker'
   const length = formatDuration((Date.parse(stop.end) - Date.parse(stop.start)) / 1000)
   el.title = `${stop.kind === 'rest' ? 'Off-duty rest' : 'Break'} (${length}), mile ${Math.round(
     stop.mile,
-  )}, ${formatDayClockZone(stop.start)} to ${formatDayClockZone(stop.end)}`
+  )}, ${formatDayClockZone(stop.start, zone)} to ${formatDayClockZone(stop.end, zone)}`
   el.setAttribute('aria-label', el.title)
   el.textContent = stop.kind === 'rest' ? 'Z' : 'B'
   return el

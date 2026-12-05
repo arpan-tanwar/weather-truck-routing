@@ -17,53 +17,69 @@ export function formatWeight(lb: number): string {
   return `${Math.round(lb).toLocaleString('en-US')} lb`
 }
 
-const clock = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit' })
-const dayClock = new Intl.DateTimeFormat('en-US', {
-  weekday: 'short',
-  hour: 'numeric',
-  minute: '2-digit',
-})
-const dayClockZone = new Intl.DateTimeFormat('en-US', {
-  weekday: 'short',
-  hour: 'numeric',
-  minute: '2-digit',
-  timeZoneName: 'short',
-})
-const tzName = new Intl.DateTimeFormat('en-US', { timeZoneName: 'short' })
+type Zone = string | null | undefined
 
-export function formatClock(iso: string | number | Date): string {
-  return clock.format(new Date(iso))
+const formatters = new Map<string, Intl.DateTimeFormat>()
+
+/**
+ * A cached formatter for ``zone`` (an IANA name such as "America/Denver"), or
+ * for the browser's zone when ``zone`` is missing or unknown to this browser.
+ */
+function formatter(options: Intl.DateTimeFormatOptions, zone: Zone): Intl.DateTimeFormat {
+  const key = `${JSON.stringify(options)}|${zone ?? ''}`
+  let f = formatters.get(key)
+  if (!f) {
+    try {
+      f = new Intl.DateTimeFormat('en-US', { ...options, timeZone: zone ?? undefined })
+    } catch {
+      f = new Intl.DateTimeFormat('en-US', options) // RangeError: unknown zone
+    }
+    formatters.set(key, f)
+  }
+  return f
 }
 
-/** "3:00–4:00 AM EST": an hour-long window ending at ``end``, in the browser's zone. */
-export function formatHourWindow(end: string | number | Date): string {
+const CLOCK = { hour: 'numeric', minute: '2-digit' } as const
+const DAY_CLOCK_ZONE = { weekday: 'short', ...CLOCK, timeZoneName: 'short' } as const
+const ZONE_NAME = { timeZoneName: 'short' } as const
+
+export function formatClock(iso: string | number | Date, zone?: Zone): string {
+  return formatter(CLOCK, zone).format(new Date(iso))
+}
+
+/** "3:00–4:00 AM MST": the hour-long window ending at ``end``, in ``zone`` (default: browser's). */
+export function formatHourWindow(end: string | number | Date, zone?: Zone): string {
   const stop = new Date(end)
   const start = new Date(stop.getTime() - 3_600_000)
-  const [from, to] = [formatClock(start), formatClock(stop)]
+  const [from, to] = [formatClock(start, zone), formatClock(stop, zone)]
   // "3:00–4:00 AM", but "11:00 AM–12:00 PM" when the window crosses noon or midnight.
   const sameHalf = from.slice(-2) === to.slice(-2)
-  return `${sameHalf ? from.slice(0, -3) : from}–${to} ${localTimeZoneLabel(stop)}`
-}
-
-/** "Fri 3:40 PM" – weekday makes multi-day trips unambiguous. */
-export function formatDayClock(iso: string | number | Date): string {
-  return dayClock.format(new Date(iso))
+  return `${sameHalf ? from.slice(0, -3) : from}–${to} ${timeZoneLabel(stop, zone)}`
 }
 
 /**
- * "Fri 3:40 PM CST": all times are shown in the browser's time zone, labelled
- * with that zone's abbreviation for the date (so a trip across a DST change
- * shows CST/CDT correctly).
+ * "Fri 3:40 PM MST": the moment in ``zone`` (a place's own zone, so a Denver
+ * ETA reads in Mountain time), or in the browser's zone when ``zone`` is
+ * unset. The abbreviation is the one in force on that date (MST vs MDT).
  */
-export function formatDayClockZone(iso: string | number | Date): string {
-  return dayClockZone.format(new Date(iso))
+export function formatDayClockZone(iso: string | number | Date, zone?: Zone): string {
+  return formatter(DAY_CLOCK_ZONE, zone).format(new Date(iso))
 }
 
-/** The browser zone's abbreviation at a moment ("CST", "GMT+5:30"); now if unset/invalid. */
-export function localTimeZoneLabel(at?: Date | string): string {
+/** A zone's abbreviation at a moment ("CST", "GMT+5:30"); browser zone and now by default. */
+export function timeZoneLabel(at?: Date | string, zone?: Zone): string {
   let when = at === undefined ? new Date() : new Date(at)
   if (Number.isNaN(when.getTime())) when = new Date()
-  return tzName.formatToParts(when).find((p) => p.type === 'timeZoneName')?.value ?? ''
+  return (
+    formatter(ZONE_NAME, zone)
+      .formatToParts(when)
+      .find((p) => p.type === 'timeZoneName')?.value ?? ''
+  )
+}
+
+/** The browser zone's abbreviation at a moment; now if unset/invalid. */
+export function localTimeZoneLabel(at?: Date | string): string {
+  return timeZoneLabel(at)
 }
 
 /** Value for <input type="datetime-local"> in the browser's zone. */

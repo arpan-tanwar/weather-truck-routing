@@ -4,16 +4,18 @@ import type { LonLat, RouteStop } from '../api/types'
 import {
   formatDayClockZone,
   formatDuration,
+  formatHourWindow,
   formatMiles,
   formatRate,
   localTimeZoneLabel,
   nextHour,
+  timeZoneLabel,
   toDateTimeLocal,
 } from './format'
 import { hourScores, nodeScore } from './heatmap'
 import { createHourStore } from './hourStore'
 import { continuousScore, LEVELS, levelFromScore, levelInfo } from './risk'
-import { pointAtMile, positionAt, riskRibbon, routePath } from './timeline'
+import { pointAtMile, positionAt, riskRibbon, routePath, zoneAtMile } from './timeline'
 
 describe('continuousScore', () => {
   // The integer part must equal the backend's level for every boundary.
@@ -223,6 +225,29 @@ describe('time zone labels', () => {
     expect(zone).not.toBe('')
     expect(formatDayClockZone(DEPARTURE).endsWith(zone)).toBe(true)
     expect(localTimeZoneLabel('not a date')).toBe(localTimeZoneLabel())
+  })
+
+  // 2030-01-15 18:00 UTC: winter, so standard time on both sides of the line.
+  const winter = '2030-01-15T18:00:00Z'
+
+  it("shows a place's own zone: Denver in MST, Dallas in CST", () => {
+    expect(formatDayClockZone(winter, 'America/Denver')).toBe('Tue, 11:00 AM MST')
+    expect(formatDayClockZone(winter, 'America/Chicago')).toBe('Tue, 12:00 PM CST')
+    expect(timeZoneLabel('2030-07-15T18:00:00Z', 'America/Denver')).toBe('MDT')
+    expect(formatHourWindow(winter, 'America/Denver')).toBe('10:00–11:00 AM MST')
+  })
+
+  it("falls back to the browser's zone when the place's zone is missing or unknown", () => {
+    expect(formatDayClockZone(winter, null)).toBe(formatDayClockZone(winter))
+    expect(formatDayClockZone(winter, 'Not/AZone')).toBe(formatDayClockZone(winter))
+  })
+
+  it('takes a rest stop zone from the nearest checkpoint', () => {
+    const cps = makeCheckpoints(['low', 'low', 'low'])
+    cps.forEach((cp, i) => (cp.timezone = ['America/Chicago', 'America/Denver', null][i] ?? null))
+    expect(zoneAtMile(cps, 51)).toBe('America/Denver')
+    expect(zoneAtMile(cps, -5)).toBe('America/Chicago')
+    expect(zoneAtMile([], 3)).toBeNull()
   })
 })
 

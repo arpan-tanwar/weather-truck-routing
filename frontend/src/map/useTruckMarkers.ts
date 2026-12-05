@@ -5,23 +5,27 @@ import type { Checkpoint, RouteOption, RouteStop } from '../api/types'
 import { hourStore } from '../lib/hourStore'
 import { levelInfo } from '../lib/risk'
 import { routeColor } from '../lib/routes'
-import { positionAt, routePath } from '../lib/timeline'
+import { positionAt, routePath, zoneAtMile } from '../lib/timeline'
 import { stopElement, truckElement } from './markers'
 
 /** Hours-of-service stops of the selected route as HTML markers. */
-export function useStopMarkers(mapRef: RefObject<MlMap | null>, stops: RouteStop[]): void {
+export function useStopMarkers(
+  mapRef: RefObject<MlMap | null>,
+  stops: RouteStop[],
+  checkpoints: Checkpoint[],
+): void {
   useEffect(() => {
     const map = mapRef.current
     if (!map) return
     const markers = stops.map((stop) =>
-      new maplibregl.Marker({ element: stopElement(stop) })
+      new maplibregl.Marker({ element: stopElement(stop, zoneAtMile(checkpoints, stop.mile)) })
         .setLngLat([stop.lon, stop.lat])
         .addTo(map),
     )
     return () => {
       for (const m of markers) m.remove()
     }
-  }, [mapRef, stops])
+  }, [mapRef, stops, checkpoints])
 }
 
 interface TruckInput {
