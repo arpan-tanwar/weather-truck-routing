@@ -104,7 +104,9 @@
     overflow: visible;
   }
 
+  /* The panel comes first in the DOM (keyboard order: form, then map); the map shows first. */
   .map-area {
+    order: -1;
     position: sticky;
     top: 0;
     height: 52dvh;

@@ -121,52 +121,11 @@ export default function App({ search }: Props) {
 
   return (
     <div className="app" data-has-plan={Boolean(plan)}>
-      <div className="map-area" data-busy={loading && Boolean(plan)}>
-        <Suspense fallback={<div className="map map-loading" aria-hidden="true" />}>
-          <MapView
-            plan={plan}
-            selectedRouteId={selectedRouteId}
-            checkpoints={checkpoints}
-            onSelectRoute={selectRoute}
-            heatmap={heatmap}
-            metric={metric}
-            heatVisible={heatVisible}
-            theme={theme}
-            focus={focus}
-            stops={stops}
-          />
-        </Suspense>
-        {loading && plan && (
-          <p className="map-busy" role="status" data-testid="map-busy">
-            <span className="map-busy-dot" aria-hidden="true" />
-            Planning the new trip · previous plan shown
-          </p>
-        )}
-        {plan?.scenario && <SimulatedBanner scenario={plan.scenario} compact />}
-        <Legend
-          metric={metric}
-          thresholds={plan?.thresholds ?? null}
-          heatVisible={heatVisible && !!heatmap}
-          simulated={Boolean(plan?.scenario)}
-        />
-        {plan && (
-          <ForecastTimeline
-            departure={plan.request.departure}
-            checkpoints={checkpoints}
-            metric={metric}
-            onMetricChange={setMetric}
-            heatVisible={heatVisible}
-            onHeatVisibleChange={setHeatVisible}
-            heatStatus={heat.status}
-            heatMessage={heatMessage}
-            heatRetryAt={heat.status === 'error' ? heat.retryAt : null}
-            onRetryHeat={retryHeat}
-            routeId={selectedRouteId}
-            stops={stops}
-          />
-        )}
-      </div>
-
+      {plan && !loading && (
+        <a className="skip-link" href="#results">
+          Skip to route results
+        </a>
+      )}
       <aside className="panel" aria-label="Trip planner">
         <header className="panel-header">
           <div className="brand">
@@ -243,7 +202,7 @@ export default function App({ search }: Props) {
             </div>
           )}
           {plan && !loading && (
-            <div ref={resultsRef} className="results-anchor">
+            <div ref={resultsRef} id="results" className="results-anchor" tabIndex={-1}>
               <Results
                 plan={plan}
                 interval={interval}
@@ -256,6 +215,52 @@ export default function App({ search }: Props) {
           )}
         </div>
       </aside>
+
+      <div className="map-area" data-busy={loading && Boolean(plan)}>
+        <Suspense fallback={<div className="map map-loading" aria-hidden="true" />}>
+          <MapView
+            plan={plan}
+            selectedRouteId={selectedRouteId}
+            checkpoints={checkpoints}
+            onSelectRoute={selectRoute}
+            heatmap={heatmap}
+            metric={metric}
+            heatVisible={heatVisible}
+            theme={theme}
+            focus={focus}
+            stops={stops}
+          />
+        </Suspense>
+        {loading && plan && (
+          <p className="map-busy" role="status" data-testid="map-busy">
+            <span className="map-busy-dot" aria-hidden="true" />
+            Planning the new trip · previous plan shown
+          </p>
+        )}
+        {plan?.scenario && <SimulatedBanner scenario={plan.scenario} compact />}
+        <Legend
+          metric={metric}
+          thresholds={plan?.thresholds ?? null}
+          heatVisible={heatVisible && !!heatmap}
+          simulated={Boolean(plan?.scenario)}
+        />
+        {plan && (
+          <ForecastTimeline
+            departure={plan.request.departure}
+            checkpoints={checkpoints}
+            metric={metric}
+            onMetricChange={setMetric}
+            heatVisible={heatVisible}
+            onHeatVisibleChange={setHeatVisible}
+            heatStatus={heat.status}
+            heatMessage={heatMessage}
+            heatRetryAt={heat.status === 'error' ? heat.retryAt : null}
+            onRetryHeat={retryHeat}
+            routeId={selectedRouteId}
+            stops={stops}
+          />
+        )}
+      </div>
     </div>
   )
 }

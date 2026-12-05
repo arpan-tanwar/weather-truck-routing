@@ -79,6 +79,23 @@ describe('App', () => {
     expect(selected()).toBe('route-card-A')
   })
 
+  it('puts the form before the map in keyboard order, with a skip link to the results', async () => {
+    plan.mockResolvedValue(makePlan())
+    render(<App />)
+    await planExample()
+    const before = (a: Element, b: Element) =>
+      Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING)
+    const submit = screen.getByRole('button', { name: 'Plan routes' })
+    expect(before(submit, screen.getByTestId('map'))).toBe(true)
+    expect(before(submit, screen.getByTestId('hour-slider'))).toBe(true)
+
+    const skip = screen.getByRole('link', { name: 'Skip to route results' })
+    expect(before(skip, submit)).toBe(true)
+    expect(document.getElementById(skip.getAttribute('href')?.slice(1) ?? '')).toContainElement(
+      screen.getByTestId('recommendation-title'),
+    )
+  })
+
   it('keeps the previous plan and says so when a re-plan fails', async () => {
     plan
       .mockResolvedValueOnce(makePlan())
