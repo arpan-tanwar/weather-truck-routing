@@ -1,5 +1,7 @@
 # Headwind: weather-aware truck routing
 
+**Live demo: <URL>** (not deployed yet; see [Deployment](#deployment))
+
 A React + Django app that helps a truck driver pick the safest of three routes. For every route it checks
 the forecast **at the hour the truck will actually reach each checkpoint**, applies the wind / rain / snow
 thresholds and the load-weight rules, and recommends a route by Severe miles, High miles, average risk
@@ -12,6 +14,10 @@ around the trip.
 | --- | --- | --- | --- |
 | ![windstorm](docs/screenshots/desktop-whatif-windstorm.png) | ![zoom](docs/screenshots/desktop-heatmap-zoom.png) | ![popup](docs/screenshots/desktop-checkpoint-popup.png) | ![mobile](docs/screenshots/mobile-results.png) |
 
+| Austin → San Antonio: three different roads | Impossible trip refused | Every form error at once |
+| --- | --- | --- |
+| ![austin](docs/screenshots/desktop-austin-san-antonio.png) | ![london](docs/screenshots/desktop-error-london.png) | ![errors](docs/screenshots/desktop-form-errors.png) |
+
 ---
 
 ## Contents
@@ -20,7 +26,9 @@ around the trip.
 - [Quick start](#quick-start)
 - [How it works](#how-it-works)
   - [Architecture](#architecture)
+  - [Trips that cannot be driven](#trips-that-cannot-be-driven)
   - [Three distinct routes](#three-distinct-routes)
+  - [Truck timing: speed cap and hours of service](#truck-timing-speed-cap-and-hours-of-service)
   - [Checkpoints and ETAs](#checkpoints-and-etas)
   - [Weather at the ETA](#weather-at-the-eta)
   - [Risk rules and boundary decisions](#risk-rules-and-boundary-decisions)
@@ -39,7 +47,7 @@ around the trip.
 | Requirement | Where |
 | --- | --- |
 | Origin, destination, departure date/time, load weight | Trip form with debounced place autocomplete (Photon), load presets and a live hint explaining which load rule applies |
-| 3 route options from a routing API | OSRM alternatives, topped up with via-point detours and de-duplicated ([details](#three-distinct-routes)) |
+| 3 route options from a routing API | OSRM alternatives, topped up with via-point detours; near-copies and detours that double back are rejected, and the app says so when fewer than three genuinely different routes exist ([details](#three-distinct-routes)) |
 | Weather every 10 / 25 / 50 mi at the truck's ETA | All three intervals are computed in one request, so the 10/25/50 toggle is instant |
 | Risk from the thresholds and load rules | Pure Python risk engine, every boundary unit-tested |
 | Recommend the best route | Lexicographic ranking, a one-sentence summary of why ("All routes are Low risk, so the fastest one is recommended.") and a sentence per competitor explaining why it lost |
@@ -133,34 +141,82 @@ The risk logic lives in `backend/routing/domain/` as plain Python with no Django
 is easy to read, test exhaustively and reuse. `planner.py` wires it to the services; views only validate
 input and format output.
 
+### Trips that cannot be driven
+
+A trip is refused with a reason, never planned along a guess (`services/osrm.py`, `services/geocoding.py`,
+`views.py`, and the same checks in the trip form):
+
+| Case | What happens |
+| --- | --- |
+| Place picked from the suggestions | Suggestions only come from North America (Photon `bbox`, Nominatim `countrycodes=us,ca,mx`). |
+| Place typed and not picked ("London, United Kingdom") | The text is matched **worldwide** first. If its best match is abroad the field error names it: "London, England, United Kingdom is outside North America." Matching only within North America would have silently picked a "Kingdom Hall" in Oklahoma. |
+| Coordinates outside North America (API) | 400 on that field: "Trips must start and end in North America (US, Canada or Mexico)." |
+| A point OSRM can only reach by snapping far away (open sea, an island) | OSRM silently snaps to the nearest road, once 5,535 km away (New York → London snapped to Lisbon). Any endpoint snapped more than 5 km is rejected: 422 "No drivable road route found … The destination is 572 km from the nearest road that connects to the other end of the trip." |
+| Routes that need a ferry | The public OSRM server rejects `exclude=ferry` ("Exclude flag combination is not supported"), so ferries are detected from route steps (`mode: "ferry"`) and those routes dropped. If every route needs one: 422 "… needs a ferry crossing, which this planner does not use for trucks." |
+| Origin and destination less than 1 mile apart | Checked in the form (also for identical typed text) and again on the server **after** geocoding: 400 on `destination`, "Origin and destination are the same place (less than 1 mile apart)." |
+
 ### Three distinct routes
 
-The public OSRM server often returns one or two routes even with `alternatives=3`, so the backend
-guarantees three where the road network allows it (`domain/routes.py`, `planner.build_route_options`):
+The public OSRM server often returns one or two routes even with `alternatives=3`, so the backend tops
+them up (`domain/routes.py`, `planner.build_route_options`), but only with routes a dispatcher would
+call different:
 
 1. Ask OSRM for the route with alternatives.
-2. If fewer than three distinct routes came back, compute **via points** on a perpendicular to the
-   origin→destination bearing through the midpoint of the fastest route, offset left and right by 15 %,
-   then 30 %, then 45 % of the straight-line distance. Each is routed origin → via → destination, two
-   requests at a time.
-3. Via routes are cleaned of **there-and-back spurs**: OSRM repeats node coordinates when a route
-   doubles back to touch a via point, so any repeated coordinate marks a loop that is cut out together
-   with its per-segment durations.
-4. **Duplicates are rejected**: a candidate is a duplicate of a chosen route when at least 90 % of each
-   route lies within 120 m of the other (sampled every 1 km against a spatial hash of segments).
-5. OSRM's best route is always kept. Remaining candidates are preferred if they take at most 1.6× the
-   fastest route's time, then by duration. Routes are labelled A, B, C from fastest to slowest and
-   named after OSRM's road summary ("via I 70, US 40").
+2. If fewer than three distinct routes came back, route **origin → via → destination** through via points
+   on a perpendicular to the trip's bearing, at these (position along the fastest route, sideways offset
+   as a share of the straight-line distance) pairs, two requests at a time: (½, 15 %), (½, 30 %),
+   (⅓, 20 %), (⅔, 20 %), (½, 45 %), each to the left and the right.
+3. Via routes are cleaned of **there-and-back spurs**: a repeated coordinate marks a loop, which is cut
+   out together with its per-segment durations.
+4. A via route that still **turns back on itself at the via point** is rejected: the heading change across
+   the via vertex, measured over 1 km and 2 km chords within 3 km of it, is at least 120° at both scales.
+   This is the zig-zag up a farm road and back (Austin → San Antonio via FM 306) that loop removal alone
+   cannot catch because the two directions use different carriageways. Real mountain switchbacks turn
+   sharply at one scale only, so they pass.
+5. A candidate is **too similar** to a chosen route when at least 90 % of either lies within 120 m of the
+   other, or at least 80 % does and it has under 20 km of road of its own.
+6. OSRM's best route is always kept. Remaining candidates are preferred if they take at most 1.6× the
+   fastest route's time, then by duration. Routes are labelled A, B, C from fastest to slowest.
+7. If fewer than three remain, the app shows what exists and a warning says why: "Only 2 genuinely
+   different routes could be found for this trip. Other candidates were rejected because they shared most
+   of their road with a route shown here, or doubled back on themselves to reach a detour point."
 
-If the network genuinely has fewer distinct roads (short urban trips, islands), the app shows what exists
-and says so.
+**Route names** (`domain/naming.py`) come from the road **refs** in OSRM's steps rather than its summary
+("US Highway 287"): refs are normalised (`I 35` → `I-35`, `TX 130 Toll` → `TX-130 Toll`), a road
+must carry at least 8 % of the route's distance, Interstates outrank US routes outrank state roads, at
+most three are listed in driving order, and when two routes would read the same, each also lists the
+longest road it uses that the other does not. Austin → San Antonio reads "via I-35", "via US-183, TX-130 Toll, I-10"
+and "via I-35, FM-306, US-281".
+
+### Truck timing: speed cap and hours of service
+
+`domain/truck.py`. OSRM's car profile times each segment; the truck model adjusts that:
+
+- **Speed cap**: every segment is slowed to at most `TRUCK_MAX_SPEED_MPH` = 65 mph (a common truck limit
+  and fleet governor setting). On the public OSRM server's car speeds this rarely binds (it already
+  uses ≤ 65 mph on almost every segment), but it is applied before any ETA so a faster profile could
+  not make a truck arrive early.
+- **Hours of service** (on by default, a checkbox in the form): a simplified FMCSA property-carrying
+  model for one driver who starts the trip fresh, a **30-minute break after 8 h** of driving and a
+  **10-hour rest after 11 h** of driving. Stops are placed at the exact mile where the driving clock
+  hits those limits and push every later ETA, so the weather is checked when the truck really gets
+  there. Dallas → Denver (~14.3 h of driving) becomes ~24.8 h: a break at 8 h and an overnight rest at 11 h.
+  Not modelled: the 14-hour on-duty window, 60/70-hour weekly limits, loading time and sleeper-berth splits.
+- Route cards show "Trip time" with drive time and stops; the map marks the stops (Z = rest, B = break),
+  the timeline ribbon hatches the hours the truck is parked, and the truck marker waits there.
 
 ### Checkpoints and ETAs
 
 `domain/sampling.py` walks the full-resolution route geometry by cumulative haversine distance and places
 checkpoints at mile 0, every *N* miles, and always at the destination. The ETA at each checkpoint is the
-departure time plus the **OSRM per-segment durations** accumulated to that point (linearly interpolated
-inside a segment), so slow city stretches and fast interstates are timed realistically.
+departure time plus the **per-segment durations** (OSRM's, capped at 65 mph) accumulated to that point
+(linearly interpolated inside a segment), plus every hours-of-service stop taken before it, so slow city
+stretches, fast interstates and overnight rests are all timed.
+
+**Time zones**: every time is shown in the browser's zone with its abbreviation ("Sat, 1:00 AM EST" on
+the timeline, popups, checkpoint list and route cards), the departure field is labelled "Your local
+time (EST)", and the API speaks UTC. A trip crossing a zone line is still shown in one zone, so ETAs
+never jump backwards.
 
 Each checkpoint represents the stretch of road halfway to its neighbours. These stretches tile the route
 exactly, so "miles at each level" always add up to the route length. The plan response contains all
@@ -236,24 +292,32 @@ explain what set the level ("Severe because of the load rule. Wind 35–44 mph w
 4. Shortest **travel time**
 
 Miles are compared at 0.1 mi and average risk at 0.01 so float noise never decides a recommendation; a
-full tie keeps the faster route. The API returns a one-sentence `summary` of the decision and, for every
-other route, the first criterion that separated it from the winner, which the UI shows as sentences:
+full tie keeps the faster route. The API returns a `summary` of the decision that **names the values that
+decided it** against the fastest route (so a recommendation that flips on 0.00 vs 0.02 average risk says
+so instead of looking arbitrary) and, for every other route, the first criterion that separated it from
+the winner, which the UI shows as sentences:
 
 | Situation | Summary |
 | --- | --- |
 | Every route Low | "All routes are Low risk, so the fastest one is recommended." |
 | Same risk everywhere | "All routes carry the same weather risk, so the fastest one is recommended." |
-| Safer route is slower | "Route B has the least weather risk. It takes 1h 30m longer than the fastest route (A), and the risk rules rank safety before time." |
+| Safer route is slower | "Route B has the least weather risk. Severe miles are equal; it has 0.0 mi of High conditions vs 25.0 mi on Route A. It takes 1h 30m longer than the fastest route (A), and the risk rules rank safety before time." |
+| Decided by a small average | "Route B has the least weather risk. Severe and High miles are equal, so average risk decides: 0.00 vs 0.02 on Route A (0 = all Low, 4 = all No Travel), and even a small difference counts. …" |
 | Safest is also fastest | "Route A is both the lowest-risk and the fastest option." |
 | Every route has No Travel miles | "Every route crosses No Travel conditions at this departure. Route A has the fewest such miles; consider leaving later." |
 
 ### Corridor heatmap and timeline
 
-- **Grid** (`domain/corridor.py`): a regular grid on the same 0.1° lattice as the checkpoints (so they
-  share forecasts), keeping nodes within a buffer (5 % of trip length, 20–50 km) of any route, with the
-  step chosen to stay at or under `HEATMAP_MAX_POINTS` (250) nodes. The response includes the step
+- **Grid** (`domain/corridor.py`): a regular grid keeping nodes within a buffer (5 % of trip length,
+  20–50 km) of any route, with the finest step that stays at or under `HEATMAP_MAX_POINTS` (250) nodes.
+  Steps are multiples of the checkpoints' 0.1° lattice (so they share forecasts), and short trips may use
+  0.05° (Houston → Galveston: 230 nodes at 0.05°; Austin → San Antonio 0.1°; Dallas → Denver
+  0.4° × 0.3°). When it costs no resolution, the grid gets an extra half-step ring of nodes beyond
+  the buffer so the edge of the field is interpolated rather than clipped. The response includes the step
   (`grid.lon_step`, `grid.lat_step`) so the browser can treat it as a grid, not a point cloud.
-- **Time base**: hour 0 is the departure hour; the slider covers +0 to +48 h (49 frames). Each node
+- **Time base**: hour 0 is the departure hour; the slider covers +0 to +48 h (49 frames). The heatmap
+  endpoint accepts a departure up to 6 h in the past (plans allow 15 minutes), so Retry still works on
+  a plan made an hour ago. Each node
   stores wind, rain, snow and the composite level **with the user's load applied**.
 - **What the colour means** (`lib/heatRaster.ts`): the field encodes the forecast **value**, not point
   density. Each metric maps onto a continuous 0–5 score whose integer bands are the risk levels (wind
@@ -268,15 +332,24 @@ other route, the first criterion that separated it from the winner, which the UI
   weights of a clamped **Catmull-Rom** (bicubic) interpolation, falling back to bilinear at the grid
   edge or where a node has no data. The clamp keeps values between their surrounding nodes, so a sharp
   peak never overshoots into a band it does not reach. A per-pixel alpha fades the field out over the
-  last part of the buffer, so it hugs the routes instead of ending in grid-cell steps.
+  last 60 % of the buffer by **distance to the nearest route only**, and pixels past the outermost node use
+the nearest node's value instead of going blank, so the field hugs the routes as a smooth band instead
+of ending in grid-cell stair steps (a unit test fails on the old cell-shaped edge).
 - **Smooth scrubbing**: all 49 frames arrive in one columnar response. Moving the slider writes one
   number into a tiny external store; at most once per animation frame the map runs a single
   multiply-add pass over the precomputed stencils into one reused `ImageData` and calls
   `updateImage`. No network requests, no layer or source re-creation, no React re-render of the map.
-  On the E2E run (Dallas → Denver, ~560×590 px raster) the build takes ~110 ms once and each hour step
+  On the E2E run (Dallas → Denver, ~560×590 px raster) the build takes ~120 ms once and each hour step
   ~33 ms median, two 60 fps frames; the suite asserts zero API requests while scrubbing.
 - **Timeline**: play/pause, metric switch, and a 49-cell risk ribbon showing the selected route's risk at
-  the truck's position for each hour, while a truck marker moves along the route on the map.
+  the truck's position for each hour (hatched while it is parked at a rest stop), while a truck marker
+  moves along the route on the map. On phones it is a compact two-row bar (about 95 px) with the metric
+  switch behind a **Layers** button, so the map keeps most of the screen.
+- **Camera fit** (`map/fitPadding.ts`): the trip is fitted with padding computed from the **measured**
+  boxes of everything floating over the map (planner panel, legend, timeline, banners, controls), and
+  refitted by a `ResizeObserver` when they change size (the legend grows when the heatmap arrives) until
+  the user moves the map. E2E tests assert both trip ends land inside the visible map, clear of every
+  overlay, at 1440 × 900 and 390 × 844.
 - **Degraded mode**: if the heatmap request fails, the plan stays on screen and the timeline says so
   ("Corridor heatmap unavailable: … Routes, checkpoints and the recommendation above are complete.") with
   a Retry button.
@@ -352,17 +425,22 @@ All endpoints are JSON under `/api/`.
 }
 ```
 
-`origin`/`destination` are either `{lat, lon, label?}` or free text (geocoded, first match).
-`departure` is ISO 8601 (naive values are UTC) within the next 10 days. `load_weight_lb` is 0–100,000.
-`intervals_miles` is optional (default all three). `scenario` is optional: `null` (real weather) or
-`"wind"`, `"rain"`, `"snow"` for a [simulated storm](#what-if-simulated-storm).
+`origin`/`destination` are either `{lat, lon, label?}` in North America or free text (geocoded, see
+[Trips that cannot be driven](#trips-that-cannot-be-driven)). `departure` is ISO 8601 (naive values are
+UTC) within the next 10 days. `load_weight_lb` is 0–100,000. `intervals_miles` is optional (default all
+three). `hours_of_service` is optional (default `true`). `scenario` is optional: `null` (real weather)
+or `"wind"`, `"rain"`, `"snow"` for a [simulated storm](#what-if-simulated-storm).
 
 Response (abridged):
 
 ```json
 {
-  "routes": [{ "id": "A", "name": "via US Highway 287, I 25", "source": "primary",
-               "tags": ["fastest", "shortest"], "distance_mi": 795.1, "duration_s": 51420,
+  "routes": [{ "id": "A", "name": "via US-287, I-25", "source": "primary",
+               "tags": ["fastest", "shortest"], "distance_mi": 795.1,
+               "drive_s": 51420, "duration_s": 89220,
+               "stops": [{ "kind": "break", "mile": 452.3, "lon": -101.2, "lat": 35.1,
+                           "start": "2026-12-05T23:00:00Z", "end": "2026-12-05T23:30:00Z" },
+                         { "kind": "rest", "mile": 615.8, "...": "..." }],
                "geometry": [[-96.797, 32.776], "..."] }],
   "analyses": {
     "25": {
@@ -423,17 +501,17 @@ rules, `null` where no forecast), each indexed `[hour][node]`, plus `spacing_km`
 
 | Status | Body | When |
 | --- | --- | --- |
-| 400 | DRF field errors, e.g. `{"departure": ["Departure time is in the past."]}` | Invalid input, unknown place name |
-| 422 | `{"error": "no_route", "detail": "..."}` | No drivable road between the points |
+| 400 | DRF field errors, e.g. `{"departure": ["Departure time is in the past."]}` | Invalid input; unknown place; place outside North America; origin and destination under 1 mile apart |
+| 422 | `{"error": "no_route", "detail": "No drivable road route found between these places. ..."}` | No road between the points, an endpoint more than 5 km from a connected road, or only ferry routes |
 | 429 | DRF throttle message | More than `THROTTLE_PLAN` (default 30/min) plans per client |
 | 502 | `{"error": "upstream_unavailable", "detail": "Open-Meteo is unavailable right now (rate limited: ...)"}` | Third-party failure after retries |
 
 ## Testing
 
 ```bash
-make test        # backend pytest + frontend Vitest (no network)
+make test        # backend pytest (327) + frontend Vitest (98), no network
 make lint        # ruff, ESLint, Prettier, strict TypeScript
-make e2e         # Playwright against the real local stack (starts Django and Vite)
+make e2e         # Playwright against the real local stack (17 tests; starts Django and Vite)
 make test-live   # backend checks against the real OSRM / Open-Meteo / Photon
 ```
 
@@ -441,7 +519,13 @@ make test-live   # backend checks against the real OSRM / Open-Meteo / Photon
   3.0/3.0001, …), every load rule boundary (30,000 vs 30,000.5 lb, 44.99 vs 45 mph, 54.9 vs 55),
   "rules only escalate", unit conversions, checkpoint count/spacing/ETA monotonicity/endpoints at 10,
   25 and 50 mi, ETA from variable segment speeds, forecast-hour selection, scoring and each tie-break
-  level of the recommendation, loop removal, overlap de-duplication and the 3-route fill, corridor grid,
+  level of the recommendation and the decisive values it names, loop removal, turn-back detection at
+  via points (a synthetic FM 306 zig-zag) vs real switchbacks, the 90 %/80 % similarity rule and the
+  3-route fill with its "fewer routes" warning, road-ref route names, the 65 mph cap and hours-of-service
+  stops (exact placement, ETAs after a rest, weather looked up at the delayed ETA), endpoint snap
+  distance, ferry detection, North America geocoding (typed foreign places rejected, not swapped for a
+  local near-miss), same-place after geocoding, the heatmap's 6 h past-departure window, corridor grid
+  (fine 0.05° lattice, edge margin ring),
   HTTP retry/backoff/429 handling (quota 429s not retried), Open-Meteo batching, partial-batch caching and
   stale fallback, the storm scenario (shape, drift, max-overlay, placement, end-to-end through the
   planner), the recommendation summaries, the Vercel entry point and settings (run in a subprocess with
@@ -450,7 +534,9 @@ make test-live   # backend checks against the real OSRM / Open-Meteo / Photon
   cross-checked against an independent direct Open-Meteo request.
 - **Frontend (Vitest + Testing Library)**: the frontend's mirror of the thresholds, timeline
   interpolation, the heat raster (passes exactly through node values, reproduces linear fields, never
-  overshoots a peak, fades at the corridor edge, NaN fallback, colour scale and legend), what-if form and
+  overshoots a peak, fades at the corridor edge by distance with no grid-cell steps, NaN fallback, colour
+  scale and legend), fit padding from overlay boxes, rest stops in the truck position and ribbon, time
+  zone labels, every form error shown at once, what-if form and
   simulated banner, heatmap failure and retry, API error handling, form validation and load-rule hints,
   combobox keyboard behaviour, results/recommendation rendering, timeline slider and playback.
 - **End-to-end (Playwright, real services)**: plan Dallas → Denver through the autocomplete, 3 routes and
@@ -459,7 +545,12 @@ make test-live   # backend checks against the real OSRM / Open-Meteo / Photon
   measured per-hour update time, play/pause, metric switch, truck marker movement, the legend's unit
   ticks, a what-if windstorm (route A gains Severe/No Travel miles, the recommendation moves off it, and
   the rendered heat value at grid nodes equals the node's wind score), a blizzard on the snow layer, the
-  heatmap-failure degraded mode, loading and error states, light theme, and a 390 px mobile layout without horizontal scroll. Screenshots land in
+  heatmap-failure degraded mode, loading and error states (all form errors at once), light theme, a
+  390 px mobile layout without horizontal scroll, and **trip checks**: New York → "London, United
+  Kingdom" refused in the UI, coordinates abroad (400) and at sea (422) refused by the API, the same
+  place twice caught before any request, Austin → San Antonio routes pairwise distinct (never ≥ 90 %
+  shared, ≥ 80 % only with ≥ 20 km of own road) with no out-and-back spur, and both trip ends inside the
+  visible map and clear of every overlay on desktop and phone. Screenshots land in
   `docs/screenshots/`.
 
 ## Deployment
@@ -515,8 +606,10 @@ fallback to `index.html`), and add the frontend origin to the API's `CORS_ALLOWE
 
 ## Assumptions and limitations
 
-- Routing uses OSRM's **car** profile; truck restrictions (height, weight, hazmat) are not modelled.
-  ETAs therefore assume car-like speeds and no rest breaks (hours-of-service rules are out of scope).
+- Routing uses OSRM's **car** profile with speeds capped at 65 mph; truck restrictions (height, weight,
+  hazmat) are not modelled. Hours of service are a simplified one-driver model (see
+  [Truck timing](#truck-timing-speed-cap-and-hours-of-service)).
+- Trips are limited to North America (US, Canada, Mexico) and to road-only routes (no ferries).
 - "Wind" means sustained 10 m wind; gusts are informational.
 - Checkpoint weather comes from a node ≤ ~5.5 km away (0.1° lattice) to share lookups.
 - The heatmap shows forecasts at fixed hours across the corridor; route risk uses each checkpoint's own
@@ -526,7 +619,7 @@ fallback to `index.html`), and add the frontend origin to the API's `CORS_ALLOWE
   where a level changes, not an exact boundary.
 - The what-if storm is a fixed idealised cell, not a meteorological model.
 - On Vercel without Redis each function instance has its own cache, so cache hits are less frequent.
-- Times are shown in the browser's time zone and sent to the API in UTC.
+- Times are shown in the browser's time zone, labelled with its abbreviation, and sent to the API in UTC.
 
 ## Project layout
 
@@ -534,8 +627,8 @@ fallback to `index.html`), and add the frontend origin to the API's `CORS_ALLOWE
 backend/
   config/                 Django settings (env-driven), URLs (API + SPA fallback), WSGI
   routing/
-    domain/               Pure logic: risk, units, geo, sampling, forecast, scoring, routes, corridor,
-                          scenario (what-if storm)
+    domain/               Pure logic: risk, units, geo, sampling, forecast, scoring, routes, naming,
+                          truck (speed cap, hours of service), corridor, scenario (what-if storm)
     services/             OSRM, Open-Meteo, Photon/Nominatim clients; HTTP retries and caching
     planner.py            Use-cases: build route options, plan trip, build heatmap
     presenters.py         JSON shaping and recommendation sentences
@@ -545,7 +638,7 @@ backend/
 frontend/
   src/api/                Typed client and response types
   src/components/         Trip form, place combobox, results, route cards, timeline, legend
-  src/map/                MapView (MapLibre), layer definitions, popup builder
+  src/map/                MapView (MapLibre), layer definitions, popup builder, fit padding
   src/lib/                Risk scale, heat raster (interpolation + colours), heatmap frames,
                           timeline maths, formatting, hour store
   e2e/                    Playwright tests against the real stack

@@ -23,6 +23,8 @@ a route through a forecast storm) to show non-green risk.
 - Departure defaults to the next full hour. Change the load from 34,000 to 44,000 lb and read the hint:
   "Over 40,000 lb: 35–44 mph wind counts as Severe, 45 mph and up as No Travel." The hint tracks the
   same load rules the backend applies.
+- Point at the "Hours-of-service rest stops" checkbox (on by default): a 30-minute break after 8 h of
+  driving and a 10-hour rest after 11 h, so later ETAs, and the weather checked at them, are realistic.
 - Press Plan routes. Narrate the progress steps: finding three distinct routes, sampling checkpoints,
   fetching each checkpoint's forecast for the hour you arrive, scoring.
 
@@ -31,9 +33,14 @@ a route through a forecast storm) to show non-green risk.
 - Read the headline ("Take Route B") and the reasons, one sentence per competitor, each naming the
   criterion that decided it: "Fewer High miles than Route A: 0.0 mi vs 25.0 mi" or "Faster than
   Route C".
+- Point out that the summary names the decisive values. When the pick looks surprising, for example a
+  slower route chosen on a calm day, it says why: "Severe and High miles are equal, so average risk
+  decides: 0.00 vs 0.02 on Route A (0 = all Low, 4 = all No Travel), and even a small difference
+  counts." A single Moderate checkpoint is enough to flip it, by design: safety before time.
 - Explain the ranking order: No Travel miles first (a route with any is not drivable), then Severe
   miles, High miles, average risk, drive time.
-- Walk through a route card: distance, drive time, arrival, the stacked bar of miles per level, Severe /
+- Walk through a route card: its name from the road refs ("via US-287, I-25"), distance, trip time
+  (drive time plus rest stops), arrival with time zone, the Z (rest) and B (break) stops on the map, the stacked bar of miles per level, Severe /
   High miles and average risk.
 - Toggle 10 / 25 / 50 mi. "All three intervals come back in one response, so this is instant; with
   10-mile sampling a short storm is less likely to slip between checkpoints."
@@ -58,7 +65,17 @@ a route through a forecast storm) to show non-green risk.
 - If the real weather is calm: open "What-if: simulate a storm", pick Windstorm and plan again. Point at
   the "Simulated weather" banner, the storm on the fastest route, and the recommendation moving to a
   detour. "Same pipeline, only the input forecast is overlaid; it is never shown as real weather."
-- Optionally show the light basemap toggle and a phone-width window (map on top, planner as a sheet).
+- Optionally show the light basemap toggle and a phone-width window (map on top with both trip ends
+  in view, compact timeline, planner as a sheet).
+
+## 5b. Trips it refuses (about 30 s)
+
+- Plan New York → "London, United Kingdom" typed without picking: "London, England, United Kingdom is
+  outside North America." Mention OSRM would otherwise snap to a road thousands of km away, so any
+  endpoint more than 5 km from a connected road, and ferry-only routes, are refused too.
+- Pick Dallas in both fields: the same-place error appears next to the To field before any request.
+- Austin → San Antonio: three genuinely different roads; detours that zig-zag up a farm road and back
+  are rejected, and if fewer than three distinct routes exist the app says so.
 
 ## 6. Under the hood (5:45–7:45)
 
@@ -72,8 +89,9 @@ Open the editor:
 - `domain/forecast.py`: instantaneous values from the nearest hour, rain and snow from the hourly bucket
   that contains the ETA; snowfall arrives in centimetres and is converted.
 - `domain/routes.py` + `planner.build_route_options`: OSRM often returns one route, so via points offset
-  left and right of the midpoint fill the gap, spurs are removed and near-duplicates (≥ 90 % overlap)
-  are rejected.
+  left and right fill the gap, spurs are removed, via routes that turn back at the via point are
+  rejected, and near-copies (≥ 90 % shared, or ≥ 80 % with under 20 km of their own road) are dropped.
+- `domain/truck.py`: the 65 mph cap and the hours-of-service stops that feed every ETA.
 - `domain/scoring.py`: the lexicographic key, with No Travel miles as the pre-criterion;
   `presenters.recommendation_summary` turns it into one sentence.
 - `domain/scenario.py`: the what-if storm, a drifting Gaussian cell overlaid with `max(real, storm)`.
@@ -90,5 +108,6 @@ Open the editor:
 - Deployment: one Vercel project (static Vite build + `api/index.py` Django function, `vercel.json`
   rewrites, `make vercel-build` to check locally), or one Docker image where Django serves the API and
   the built React app (`render.yaml` for Render).
-- Close with the trade-offs: car-profile routing (no truck restrictions or rest breaks), the free API
+- Close with the trade-offs: car-profile routing (no height/weight restrictions; HOS is a simplified
+  one-driver model), the free API
   quotas and how to swap in a commercial Open-Meteo key or self-hosted OSRM.
