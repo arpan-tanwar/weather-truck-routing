@@ -199,7 +199,7 @@ function MapViewImpl({
   useTruckMarker(mapRef, {
     checkpoints,
     departure: plan?.request.departure,
-    routeId: selectedRouteId,
+    route: plan?.routes.find((r) => r.id === selectedRouteId),
     stops,
   })
 

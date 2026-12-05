@@ -1,11 +1,11 @@
 import * as maplibregl from 'maplibre-gl'
 import type { Map as MlMap } from 'maplibre-gl'
-import { useEffect, type RefObject } from 'react'
-import type { Checkpoint, RouteStop } from '../api/types'
+import { useEffect, useMemo, type RefObject } from 'react'
+import type { Checkpoint, RouteOption, RouteStop } from '../api/types'
 import { hourStore } from '../lib/hourStore'
 import { levelInfo } from '../lib/risk'
 import { routeColor } from '../lib/routes'
-import { positionAt } from '../lib/timeline'
+import { positionAt, routePath } from '../lib/timeline'
 import { stopElement, truckElement } from './markers'
 
 /** Hours-of-service stops of the selected route as HTML markers. */
@@ -27,15 +27,25 @@ export function useStopMarkers(mapRef: RefObject<MlMap | null>, stops: RouteStop
 interface TruckInput {
   checkpoints: Checkpoint[]
   departure: string | undefined
-  routeId: string
+  /** The selected route: its geometry keeps the truck on the road between checkpoints. */
+  route: RouteOption | undefined
   stops: RouteStop[]
 }
+
+/** Within this many miles of a trip end the pin stands taller, clear of the end marker. */
+const AT_END_MI = 2
 
 /** The truck on the selected route at the timeline's hour, ringed in its risk colour. */
 export function useTruckMarker(
   mapRef: RefObject<MlMap | null>,
-  { checkpoints, departure, routeId, stops }: TruckInput,
+  { checkpoints, departure, route, stops }: TruckInput,
 ): void {
+  // Cumulative miles along the route, once per route; each frame is a binary search.
+  const path = useMemo(
+    () => (route ? routePath(route.geometry, route.distance_mi) : undefined),
+    [route],
+  )
+  const routeId = route?.id ?? 'A'
   useEffect(() => {
     const map = mapRef.current
     if (!map || !departure || checkpoints.length === 0) return
@@ -50,11 +60,13 @@ export function useTruckMarker(
     const update = () => {
       frame = null
       const t = base.getTime() + hourStore.get() * 3_600_000
-      const pos = positionAt(checkpoints, Math.max(t, Date.parse(departure)), stops)
+      const pos = positionAt(checkpoints, Math.max(t, Date.parse(departure)), stops, path)
       if (!pos) return
       marker.setLngLat([pos.lon, pos.lat])
       if (!marker.getElement().isConnected) marker.addTo(map)
       el.dataset.status = pos.status
+      const lastMile = checkpoints[checkpoints.length - 1]?.mile ?? 0
+      el.dataset.atEnd = String(pos.mile < AT_END_MI || pos.mile > lastMile - AT_END_MI)
       el.style.setProperty(
         '--truck-ring',
         pos.level ? levelInfo(pos.level).hex : routeColor(routeId),
@@ -69,5 +81,5 @@ export function useTruckMarker(
       if (frame !== null) cancelAnimationFrame(frame)
       marker.remove()
     }
-  }, [mapRef, checkpoints, departure, routeId, stops])
+  }, [mapRef, checkpoints, departure, routeId, stops, path])
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { DEPARTURE, THRESHOLDS, makeCheckpoints, makeHeatmap } from '../test/fixtures'
-import type { RouteStop } from '../api/types'
+import type { LonLat, RouteStop } from '../api/types'
 import {
   formatDayClockZone,
   formatDuration,
@@ -13,7 +13,7 @@ import {
 import { hourScores, nodeScore } from './heatmap'
 import { createHourStore } from './hourStore'
 import { continuousScore, LEVELS, levelFromScore, levelInfo } from './risk'
-import { positionAt, riskRibbon } from './timeline'
+import { pointAtMile, positionAt, riskRibbon, routePath } from './timeline'
 
 describe('continuousScore', () => {
   // The integer part must equal the backend's level for every boundary.
@@ -115,15 +115,68 @@ describe('timeline', () => {
 
   it('reports before departure and after arrival', () => {
     expect(positionAt(cps, t0 - 1)?.status).toBe('before')
+    // The departure instant is already on the road, at mile 0 with the origin's level.
+    expect(positionAt(cps, t0)).toMatchObject({ status: 'enroute', mile: 0, level: 'low' })
     expect(positionAt(cps, t0 + 10 * 3_600_000)?.status).toBe('arrived')
     expect(positionAt([], t0)).toBeNull()
   })
 
   it('builds a ribbon of risk per hour while driving', () => {
     const times = [0, 0.5, 1.5, 2.6, 5].map((h) => new Date(t0 + h * 3_600_000).toISOString())
-    // 0.5 h → mile 25 (origin stretch, Low); 1.5 h → mile 75 (mile-50 stretch ends at 75,
-    // High); 2.6 h → mile 130 (past the mile-100 stretch, destination's Low); 5 h → arrived.
-    expect(riskRibbon(cps, times)).toEqual([null, 'low', 'high', 'low', null])
+    // 0 h → the departure (origin, Low); 0.5 h → mile 25 (origin stretch, Low); 1.5 h →
+    // mile 75 (mile-50 stretch ends at 75, High); 2.6 h → mile 130 (destination's Low);
+    // 5 h → arrived.
+    expect(riskRibbon(cps, times)).toEqual(['low', 'low', 'high', 'low', null])
+  })
+
+  it('fills the departure hour when the truck leaves after the hour starts', () => {
+    // Hour 0 starts at 11:00; the truck leaves at 11:40 with the origin's level.
+    const late = cps.map((c) => ({
+      ...c,
+      eta: new Date(Date.parse(c.eta) + 40 * 60_000).toISOString(),
+    }))
+    const times = [-1, 0].map((h) => new Date(t0 + h * 3_600_000).toISOString())
+    expect(riskRibbon(late, times)).toEqual(['low', 'low'])
+  })
+
+  it('keeps the truck on the road between checkpoints', () => {
+    // Checkpoints 50 mi apart, but the road bends north between them: the
+    // straight chord would cut the corner.
+    const two = makeCheckpoints(['low', 'low']).map((c, i) => ({
+      ...c,
+      lon: i === 0 ? -100 : -99.2,
+      lat: 35,
+      mile: i * 50,
+    }))
+    const bend: LonLat[] = [
+      [-100, 35],
+      [-99.6, 35.3],
+      [-99.2, 35],
+    ]
+    const path = routePath(bend, 50)
+    expect(path.miles.at(-1)).toBeCloseTo(50)
+    const mid = positionAt(two, t0 + 0.5 * 3_600_000, [], path)
+    expect(mid?.mile).toBeCloseTo(25)
+    expect(mid?.lon).toBeCloseTo(-99.6, 2)
+    expect(mid?.lat).toBeCloseTo(35.3, 2) // on the bend, not on the chord (35.0)
+    const chord = positionAt(two, t0 + 0.5 * 3_600_000)
+    expect(chord?.lat).toBeCloseTo(35)
+  })
+
+  it('finds points along a path by mile', () => {
+    const path = routePath(
+      [
+        [-100, 35],
+        [-99, 35],
+        [-98, 35],
+      ],
+      100,
+    )
+    expect(pointAtMile(path, -5)).toEqual([-100, 35])
+    expect(pointAtMile(path, 25)?.[0]).toBeCloseTo(-99.5)
+    expect(pointAtMile(path, 75)?.[0]).toBeCloseTo(-98.5)
+    expect(pointAtMile(path, 500)).toEqual([-98, 35])
+    expect(pointAtMile(routePath([], 10), 1)).toBeNull()
   })
 
   describe('with an hours-of-service rest', () => {

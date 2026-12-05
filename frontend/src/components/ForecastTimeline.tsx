@@ -44,6 +44,7 @@ function statusText(pos: ReturnType<typeof positionAt>, routeId: string): string
   }
   if (pos?.status === 'enroute') {
     const levelText = pos.level ? `, ${levelInfo(pos.level).label} risk` : ''
+    if (pos.mile < 0.5) return `Route ${routeId} departs${levelText}`
     return `Route ${routeId} truck near mile ${Math.round(pos.mile)}${levelText}`
   }
   if (pos?.status === 'arrived') return `Route ${routeId} has arrived`
@@ -63,9 +64,11 @@ function Readout({
 }) {
   const hour = useHour()
   const iso = times[hour] ?? times[0] ?? ''
+  // The departure hour starts on the hour; the truck is read at the departure itself.
+  const departs = checkpoints[0] ? Date.parse(checkpoints[0].eta) : 0
   const pos = useMemo(
-    () => positionAt(checkpoints, Date.parse(iso), stops),
-    [checkpoints, iso, stops],
+    () => positionAt(checkpoints, Math.max(Date.parse(iso), departs), stops),
+    [checkpoints, iso, stops, departs],
   )
   const status = statusText(pos, routeId)
   return (

@@ -31,6 +31,18 @@
   opacity: 0.8;
 }
 
+/* At a trip end the pin stands on a longer stem, so its head clears the end
+   marker and the city label instead of covering them. */
+.truck-marker[data-at-end='true'] {
+  translate: 0 -12px;
+}
+
+.truck-marker[data-at-end='true']::after {
+  bottom: -19px;
+  border-width: 5px 3px 0;
+  border-top: 18px solid var(--truck-ring, var(--accent));
+}
+
 /* Hours-of-service stop on the selected route: Z = 10 h rest, B = 30 min break. */
 .stop-marker {
   display: grid;
