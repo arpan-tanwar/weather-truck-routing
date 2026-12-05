@@ -285,46 +285,65 @@ input[type='number'] {
 .itinerary {
   position: relative;
   display: grid;
-  gap: 10px;
   padding-left: 22px;
 }
 
-/* The connector between From and To reads like a trip on a road atlas. */
-.itinerary-line {
-  position: absolute;
-  left: 5px;
-  top: 34px;
-  bottom: 20px;
-  width: 2px;
-  background: repeating-linear-gradient(to bottom, var(--line-strong) 0 4px, transparent 4px 8px);
+/*
+ * The connector between From and To reads like a trip on a road atlas. Each
+ * field draws its own stop at its input, and the origin's rail runs one field
+ * height (plus the grid gap) down to the destination's stop, so both stay put
+ * whatever error text either field shows.
+ */
+.itinerary {
+  --rail-x: -17px;
+  --rail-y: 42px;
 }
 
-.itinerary-line::before,
-.itinerary-line::after {
+.itinerary .place-field::before {
   content: '';
   position: absolute;
-  left: -4px;
+  left: calc(var(--rail-x) - 4px);
+  top: calc(var(--rail-y) - 5px);
   width: 10px;
   height: 10px;
   border-radius: 50%;
   border: 2px solid var(--panel-solid);
+  background: var(--accent);
+  z-index: 1;
 }
 
-.itinerary-line::before {
-  top: -4px;
+.itinerary .place-field:first-child::before {
   background: var(--text);
 }
 
-.itinerary-line::after {
-  bottom: -4px;
-  background: var(--accent);
+.itinerary .place-field:first-child::after {
+  content: '';
+  position: absolute;
+  left: var(--rail-x);
+  top: var(--rail-y);
+  height: calc(100% + 10px);
+  width: 2px;
+  background: repeating-linear-gradient(to bottom, var(--line-strong) 0 4px, transparent 4px 8px);
+}
+
+.itinerary .place-field:first-child {
+  order: 0;
+  margin-bottom: 10px;
+}
+
+.itinerary .place-field {
+  order: 2;
+}
+
+.swap-anchor {
+  order: 1;
+  position: relative;
 }
 
 .swap-button {
   position: absolute;
   right: 8px;
-  top: 50%;
-  translate: 0 -2px;
+  top: -6px;
   width: 30px;
   height: 30px;
   border-radius: 50%;

@@ -105,6 +105,124 @@ function checkpointCount(page: Page) {
   })
 }
 
+interface Lonlat {
+  lon: number
+  lat: number
+}
+
+interface RouteJson {
+  id: string
+  name: string
+  distance_mi: number
+  geometry: [number, number][]
+}
+
+/** Plan a trip picked from the suggestions; returns the plan response. */
+async function planPicked(page: Page, from: [string, RegExp], to: [string, RegExp]) {
+  await page.goto('/')
+  await pickPlace(page, 'From', ...from)
+  await pickPlace(page, 'To', ...to)
+  const response = page.waitForResponse((r) => r.url().includes('/api/routes/plan'))
+  await page.getByRole('button', { name: 'Plan routes' }).click()
+  const plan = (await (await response).json()) as {
+    request: { origin: Lonlat; destination: Lonlat }
+    routes: RouteJson[]
+  }
+  await expect(page.getByTestId('recommendation-title')).toBeVisible({ timeout: 90_000 })
+  return plan
+}
+
+const EARTH_M = 6_371_000
+
+function metres(a: [number, number], b: [number, number]): number {
+  const rad = Math.PI / 180
+  const x = (b[0] - a[0]) * rad * Math.cos(((a[1] + b[1]) / 2) * rad)
+  const y = (b[1] - a[1]) * rad
+  return Math.hypot(x, y) * EARTH_M
+}
+
+/** Points every ~`step` metres along a polyline. */
+function resample(line: [number, number][], step = 200): [number, number][] {
+  const out: [number, number][] = []
+  for (let i = 1; i < line.length; i++) {
+    const a = line[i - 1] as [number, number]
+    const b = line[i] as [number, number]
+    const n = Math.max(1, Math.ceil(metres(a, b) / step))
+    for (let k = 0; k < n; k++)
+      out.push([a[0] + ((b[0] - a[0]) * k) / n, a[1] + ((b[1] - a[1]) * k) / n])
+  }
+  const last = line.at(-1)
+  if (last) out.push(last)
+  return out
+}
+
+/** Share of `a`'s length that runs within `tolerance` metres of `b`, and the rest in metres. */
+function overlap(a: [number, number][], b: [number, number][], tolerance = 250) {
+  const pa = resample(a)
+  const pb = resample(b, 100)
+  let shared = 0
+  for (const p of pa) if (pb.some((q) => metres(p, q) <= tolerance)) shared++
+  const length = pa.length * 200
+  return { share: shared / pa.length, uniqueM: (pa.length - shared) * 200, length }
+}
+
+/**
+ * Longest stretch that drives out and comes back to (nearly) the same spot:
+ * two points at least 1.5 km apart along the road but within 300 m in a
+ * straight line. A detour spur up a side road and back scores its length.
+ */
+function longestOutAndBack(line: [number, number][]): number {
+  const cum = [0]
+  for (let i = 1; i < line.length; i++)
+    cum.push(
+      (cum[i - 1] ?? 0) + metres(line[i - 1] as [number, number], line[i] as [number, number]),
+    )
+  let worst = 0
+  for (let i = 0; i < line.length; i++) {
+    for (let j = i + 1; j < line.length; j++) {
+      const along = (cum[j] ?? 0) - (cum[i] ?? 0)
+      if (along > 40_000) break
+      if (along >= 1_500 && metres(line[i] as [number, number], line[j] as [number, number]) < 300)
+        worst = Math.max(worst, along)
+    }
+  }
+  return worst
+}
+
+/** Waits for the camera to settle, then where each place lands relative to the visible map. */
+async function placementOnMap(page: Page, places: Lonlat[]) {
+  await page.waitForFunction(() => {
+    const map = window.__wtr?.map as { isMoving(): boolean } | undefined
+    return map !== undefined && !map.isMoving()
+  })
+  await page.waitForTimeout(700)
+  return page.evaluate((points) => {
+    const map = window.__wtr?.map as {
+      project(c: [number, number]): { x: number; y: number }
+      getContainer(): HTMLElement
+    }
+    const box = map.getContainer().getBoundingClientRect()
+    const overlays = Array.from(
+      document.querySelectorAll<HTMLElement>(
+        '.panel, .legend, .timeline, .sim-banner[data-compact="true"], .maplibregl-ctrl-top-right',
+      ),
+    )
+      .filter(
+        (el) => !el.classList.contains('panel') || getComputedStyle(el).position === 'absolute',
+      )
+      .map((el) => el.getBoundingClientRect())
+    return points.map(({ lon, lat }) => {
+      const p = map.project([lon, lat])
+      const x = box.left + p.x
+      const y = box.top + p.y
+      return {
+        onMap: x >= box.left && x <= box.right && y >= box.top && y <= box.bottom,
+        covered: overlays.some((r) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom),
+      }
+    })
+  }, places)
+}
+
 test.describe('trip planning', () => {
   test('Dallas → Denver returns three routes with one recommendation', async ({ page }) => {
     await planDallasDenver(page)
@@ -130,6 +248,22 @@ test.describe('trip planning', () => {
       expect(miles).toBeGreaterThan(700)
       expect(miles).toBeLessThan(1100)
     }
+    // The fitted view keeps both ends clear of the planner panel, legend and timeline.
+    const ends = await page.evaluate(async () => {
+      type M = {
+        getSource(id: string): {
+          getData(): Promise<{ features: Array<{ geometry: { coordinates: [number, number][] } }> }>
+        }
+      }
+      const fc = await (window.__wtr?.map as M).getSource('routes').getData()
+      const line = fc.features[0]?.geometry.coordinates ?? []
+      return [line[0], line.at(-1)].map((c) => ({ lon: c?.[0] ?? 0, lat: c?.[1] ?? 0 }))
+    })
+    const fit = await placementOnMap(page, ends)
+    expect(fit).toEqual([
+      { onMap: true, covered: false },
+      { onMap: true, covered: false },
+    ])
     await waitForHeatmap(page)
     await page.waitForTimeout(1200)
     await page.screenshot({ path: `${SHOTS}/desktop-dallas-denver.png` })
@@ -223,6 +357,101 @@ test.describe('trip planning', () => {
       return fc.features.filter((f) => f.properties.selected).map((f) => f.properties.id)
     })
     expect(selectedOnMap).toEqual([id])
+  })
+})
+
+test.describe('trip checks', () => {
+  test('a trip to another continent is refused with a clear reason', async ({ page, request }) => {
+    // Typed, not picked: the server matches the text worldwide and names the place it found.
+    await page.goto('/')
+    await pickPlace(page, 'From', 'New York', /New York/)
+    const to = page.getByRole('combobox', { name: 'To' })
+    await to.fill('London, United Kingdom')
+    await to.press('Escape')
+    await page.getByRole('button', { name: 'Plan routes' }).click()
+    await expect(page.locator('.error-banner')).toContainText(
+      'London, England, United Kingdom is outside North America',
+      { timeout: 30_000 },
+    )
+    await expect(page.locator('[data-testid^="route-card-"]')).toHaveCount(0)
+    await page.screenshot({ path: `${SHOTS}/desktop-error-london.png` })
+
+    // Coordinates sent directly: abroad is a field error; a point at sea within
+    // the continent's box fails the road-snap check instead of routing via a ferry.
+    const base = {
+      origin: { lon: -74.006, lat: 40.7128, label: 'New York' },
+      departure: new Date(Date.now() + 3_600_000).toISOString(),
+      load_weight_lb: 34000,
+    }
+    const london = await request.post('http://127.0.0.1:8000/api/routes/plan', {
+      data: { ...base, destination: { lon: -0.1276, lat: 51.5072, label: 'London' } },
+    })
+    expect(london.status()).toBe(400)
+    expect(JSON.stringify(await london.json())).toContain('North America')
+    const atSea = await request.post('http://127.0.0.1:8000/api/routes/plan', {
+      data: { ...base, destination: { lon: -60, lat: 40, label: 'Atlantic' } },
+    })
+    expect(atSea.status()).toBe(422)
+    const atSeaBody = (await atSea.json()) as { detail: string }
+    expect(atSeaBody.detail).toMatch(/^No drivable road route found/)
+  })
+
+  test('the same place twice is caught before any request', async ({ page }) => {
+    const planRequests: string[] = []
+    page.on('request', (r) => {
+      if (r.url().includes('/api/routes/plan')) planRequests.push(r.url())
+    })
+    await page.goto('/')
+    await pickPlace(page, 'From', 'Dallas', /Dallas.*Texas/)
+    await pickPlace(page, 'To', 'Dallas', /Dallas.*Texas/)
+    await page.getByRole('button', { name: 'Plan routes' }).click()
+    await expect(page.getByText(/Origin and destination are the same place/)).toBeVisible()
+    await expect(page.getByRole('combobox', { name: 'To' })).toBeFocused()
+    expect(planRequests).toEqual([])
+    await page.screenshot({ path: `${SHOTS}/desktop-error-same-place.png` })
+  })
+
+  test('Austin → San Antonio alternatives are genuinely different roads, no detour spurs', async ({
+    page,
+  }) => {
+    const plan = await planPicked(
+      page,
+      ['Austin, Texas', /Austin.*Texas/],
+      ['San Antonio, Texas', /San Antonio.*Texas/],
+    )
+    const routes = plan.routes
+    expect(routes.length).toBeGreaterThanOrEqual(2)
+    if (routes.length < 3)
+      await expect(page.getByText(/genuinely different routes|Only one route/)).toBeVisible()
+
+    // Names come from road refs and tell the routes apart.
+    const names = routes.map((r) => r.name)
+    expect(new Set(names).size).toBe(names.length)
+    for (const name of names) expect(name).toMatch(/^via (I|US|TX|FM|SH|Loop)[- ]/)
+
+    for (const r of routes) {
+      expect(r.distance_mi).toBeGreaterThan(70)
+      expect(r.distance_mi).toBeLessThan(130)
+      // No leg drives up a side road and back again.
+      expect(longestOutAndBack(r.geometry), `route ${r.id}`).toBe(0)
+    }
+    // Every pair differs: never ≥90% shared, and ≥80% shared only with ≥20 km of own road.
+    for (const a of routes) {
+      for (const b of routes) {
+        if (a === b) continue
+        const o = overlap(a.geometry, b.geometry)
+        expect(o.share, `${a.id} on ${b.id}`).toBeLessThan(0.9)
+        if (o.share >= 0.8) expect(o.uniqueM, `${a.id} on ${b.id}`).toBeGreaterThanOrEqual(20_000)
+      }
+    }
+    const fit = await placementOnMap(page, [plan.request.origin, plan.request.destination])
+    expect(fit).toEqual([
+      { onMap: true, covered: false },
+      { onMap: true, covered: false },
+    ])
+    await waitForHeatmap(page)
+    await page.waitForTimeout(1200)
+    await page.screenshot({ path: `${SHOTS}/desktop-austin-san-antonio.png` })
   })
 })
 
@@ -437,8 +666,18 @@ test.describe('degraded mode', () => {
 test.describe('states and layout', () => {
   test('client validation and server errors are explained', async ({ page }) => {
     await page.goto('/')
+    await page.getByLabel('Load weight').fill('250000')
     await page.getByRole('button', { name: 'Plan routes' }).click()
-    await expect(page.getByRole('alert')).toHaveText('Enter where the trip starts.')
+    // Every problem is shown at once, next to its field, and focus goes to the first.
+    await expect(page.getByTestId('form-errors')).toHaveText(
+      'Fix the 3 highlighted fields to plan this trip.',
+    )
+    await expect(page.getByText('Enter where the trip starts.')).toBeVisible()
+    await expect(page.getByText('Enter where the trip ends.')).toBeVisible()
+    await expect(page.getByText(/Enter a load weight between 0 and/)).toBeVisible()
+    await expect(page.getByRole('combobox', { name: 'From' })).toBeFocused()
+    await page.screenshot({ path: `${SHOTS}/desktop-form-errors.png` })
+    await page.getByLabel('Load weight').fill('34000')
 
     await page.route('**/api/routes/plan', (route) =>
       route.fulfill({
@@ -494,9 +733,20 @@ test.describe('states and layout', () => {
     await page.waitForTimeout(800)
     await page.screenshot({ path: `${SHOTS}/mobile-empty.png` })
     await page.getByRole('button', { name: 'Try Dallas to Denver' }).click()
+    const response = page.waitForResponse((r) => r.url().includes('/api/routes/plan'))
     await page.getByRole('button', { name: 'Plan routes' }).click()
+    const plan = (await (await response).json()) as {
+      request: { origin: Lonlat; destination: Lonlat }
+    }
     await expect(page.getByTestId('recommendation-title')).toBeVisible({ timeout: 90_000 })
     await waitForHeatmap(page)
+    await page.evaluate(() => window.scrollTo(0, 0))
+    // Both ends of the trip are on screen and clear of the legend, controls and timeline.
+    const fit = await placementOnMap(page, [plan.request.origin, plan.request.destination])
+    expect(fit).toEqual([
+      { onMap: true, covered: false },
+      { onMap: true, covered: false },
+    ])
     // Measure at the top of the page: the map is sticky, so its position follows the scroll.
     await page.evaluate(() => window.scrollTo(0, 0))
     const layout = await page.evaluate(() => {

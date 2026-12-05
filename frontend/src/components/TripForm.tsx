@@ -133,7 +133,6 @@ export function TripForm({ busy, onSubmit, search, now = () => new Date() }: Pro
   return (
     <form className="trip-form" onSubmit={handleSubmit} noValidate aria-label="Trip details">
       <div className="itinerary">
-        <span className="itinerary-line" aria-hidden="true" />
         <PlaceInput
           name="origin"
           label="From"
@@ -152,26 +151,29 @@ export function TripForm({ busy, onSubmit, search, now = () => new Date() }: Pro
           search={search}
           error={errors.destination}
         />
-        <button
-          type="button"
-          className="swap-button"
-          aria-label="Swap origin and destination"
-          onClick={() => {
-            setOrigin(destination)
-            setDestination(origin)
-          }}
-        >
-          <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
-            <path
-              d="M5 2v11M2 10l3 3 3-3M11 14V3M8 6l3-3 3 3"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.5"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          </svg>
-        </button>
+        {/* After To for tab order; CSS order puts it on the "To" row, clear of error text. */}
+        <div className="swap-anchor">
+          <button
+            type="button"
+            className="swap-button"
+            aria-label="Swap origin and destination"
+            onClick={() => {
+              setOrigin(destination)
+              setDestination(origin)
+            }}
+          >
+            <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+              <path
+                d="M5 2v11M2 10l3 3 3-3M11 14V3M8 6l3-3 3 3"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </button>
+        </div>
       </div>
 
       <div className="form-row">
