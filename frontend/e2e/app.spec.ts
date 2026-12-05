@@ -661,6 +661,43 @@ test.describe('degraded mode', () => {
     await waitForHeatmap(page)
     await expect(note).toBeHidden()
   })
+
+  test('a failed re-plan keeps the previous plan and its heatmap', async ({ page }) => {
+    await planDallasDenver(page)
+    await waitForHeatmap(page)
+    const before = await debug(page)
+    expect(before.lastHeatPixels).toBeGreaterThan(0)
+
+    // The next plan fails (as an impossible trip would); nothing of the old one may go missing.
+    await page.route('**/api/routes/plan', (route) =>
+      route.fulfill({
+        status: 422,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          error: 'no_route',
+          detail: 'No drivable road route found between these places.',
+        }),
+      }),
+    )
+    let heatRequests = 0
+    page.on('request', (r) => {
+      if (r.url().includes('/api/heatmap')) heatRequests++
+    })
+    await page.getByLabel('Load weight').fill('36000')
+    await page.getByRole('button', { name: 'Plan routes' }).click()
+    await expect(page.locator('.error-banner')).toContainText('No drivable road route found')
+    await expect(page.getByTestId('previous-plan-note')).toBeVisible()
+
+    await expect(page.locator('[data-testid^="route-card-"]')).toHaveCount(3)
+    await expect(page.locator('.timeline-note-error')).toHaveCount(0)
+    await expect(page.getByTestId('hour-slider')).toBeVisible()
+    // The heatmap is still painted and still follows the slider.
+    await page.getByTestId('hour-slider').fill('12')
+    await expect.poll(async () => (await debug(page)).lastHeatHour).toBe(12)
+    const after = await debug(page)
+    expect(after.lastHeatPixels).toBeGreaterThan(0)
+    expect(heatRequests).toBe(0)
+  })
 })
 
 test.describe('states and layout', () => {
@@ -739,7 +776,35 @@ test.describe('states and layout', () => {
       request: { origin: Lonlat; destination: Lonlat }
     }
     await expect(page.getByTestId('recommendation-title')).toBeVisible({ timeout: 90_000 })
+    // The recommendation is scrolled into view, below the sticky map, without a manual scroll.
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const r = document.querySelector('[data-testid="recommendation-title"]')
+          const top = r?.getBoundingClientRect().top ?? -1
+          return window.scrollY > 0 && top >= 0 && top < window.innerHeight
+        }),
+      )
+      .toBe(true)
     await waitForHeatmap(page)
+    // Touch targets are at least 44 px (the visible chip may be smaller; its hit area is not).
+    const small = await page.evaluate(() => {
+      const sel =
+        '.segment, .chip, .icon-button, .play-button, .maplibregl-ctrl-zoom-in, .maplibregl-ctrl-zoom-out, [data-testid="hour-slider"], .toggle'
+      return Array.from(document.querySelectorAll<HTMLElement>(sel))
+        .filter((el) => el.getClientRects().length > 0)
+        .map((el) => {
+          const r = el.getBoundingClientRect()
+          const after = getComputedStyle(el, '::after')
+          const w =
+            after.content !== 'none' ? Math.max(r.width, parseFloat(after.width) || 0) : r.width
+          const h =
+            after.content !== 'none' ? Math.max(r.height, parseFloat(after.height) || 0) : r.height
+          return { what: el.className || el.tagName, w: Math.round(w), h: Math.round(h) }
+        })
+        .filter((t) => t.w < 44 || t.h < 44)
+    })
+    expect(small).toEqual([])
     await page.evaluate(() => window.scrollTo(0, 0))
     // Both ends of the trip are on screen and clear of the legend, controls and timeline.
     const fit = await placementOnMap(page, [plan.request.origin, plan.request.destination])

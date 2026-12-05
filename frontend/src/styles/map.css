@@ -160,12 +160,13 @@
 }
 
 @media (max-width: 899px) {
-  .maplibregl-ctrl-group button {
+  /* Scoped under .map so it outranks maplibre-gl.css, which loads after this file. */
+  .map .maplibregl-ctrl-group button {
     width: 44px;
     height: 44px;
   }
 
-  .maplibregl-popup-close-button {
+  .map .maplibregl-popup-close-button {
     min-width: 44px;
     min-height: 44px;
   }
