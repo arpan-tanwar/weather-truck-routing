@@ -5,8 +5,12 @@
  *
  * - Interpolation: Catmull-Rom (bicubic, passes exactly through every node and
  *   is smooth across cells), clamped to the four surrounding nodes so it never
- *   overshoots. Where a 4×4 neighbourhood is incomplete (corridor edges) it falls
- *   back to bilinear over the valid corners.
+ *   overshoots. Two rings of *ghost* nodes around the grid take the mean of
+ *   their real (or inner ghost) neighbours each hour, so the field stays
+ *   continuous out to the corridor edge instead of switching scheme along grid
+ *   cells (which showed as stair steps, worst on coarse coast-to-coast grids and
+ *   on the flat-coloured Risk layer). Where a 4×4 neighbourhood is still
+ *   incomplete it falls back to bilinear over the valid corners.
  * - Shape: pixels fade out with distance from the route lines only (the
  *   corridor buffer), never with grid-cell coverage, so the edge follows the
  *   routes smoothly instead of stepping along grid cells. A pixel near the edge
@@ -60,7 +64,14 @@ interface GridIndex {
   ny: number
   /** nx × ny → node index, or -1 where the corridor has no node. */
   cells: Int32Array
+  /** Real nodes; indices from here up are ghosts. */
+  nodes: number
+  /** Per ghost (in fill order), the indices it averages. */
+  ghostParents: number[][]
 }
+
+/** Rings of ghost nodes added around the real ones (Catmull-Rom reads 2 out). */
+const GHOST_RINGS = 2
 
 export interface RasterOptions {
   /** Target pixels per grid step (resolution of the interpolated image). */
@@ -87,15 +98,63 @@ function buildGridIndex(hm: HeatmapResponse): GridIndex {
     lon1 = Math.max(lon1, lon)
     lat1 = Math.max(lat1, lat)
   }
-  const nx = Math.round((lon1 - lon0) / lonStep) + 1
-  const ny = Math.round((lat1 - lat0) / latStep) + 1
+  lon0 -= GHOST_RINGS * lonStep
+  lat0 -= GHOST_RINGS * latStep
+  const nx = Math.round((lon1 - lon0) / lonStep) + 1 + GHOST_RINGS
+  const ny = Math.round((lat1 - lat0) / latStep) + 1 + GHOST_RINGS
   const cells = new Int32Array(nx * ny).fill(-1)
   hm.points.forEach(([lon, lat], i) => {
     const ix = Math.round((lon - lon0) / lonStep)
     const iy = Math.round((lat - lat0) / latStep)
     cells[iy * nx + ix] = i
   })
-  return { lon0, lat0, lonStep, latStep, nx, ny, cells }
+  // Each ring: every empty cell touching a filled one becomes a ghost of its
+  // filled 8-neighbours (filled as of the previous ring).
+  const ghostParents: number[][] = []
+  let next = hm.points.length
+  for (let ring = 0; ring < GHOST_RINGS; ring++) {
+    const added: Array<[number, number[]]> = []
+    for (let iy = 0; iy < ny; iy++)
+      for (let ix = 0; ix < nx; ix++) {
+        if (cells[iy * nx + ix]! >= 0) continue
+        const parents: number[] = []
+        for (let dy = -1; dy <= 1; dy++)
+          for (let dx = -1; dx <= 1; dx++) {
+            const x = ix + dx
+            const y = iy + dy
+            if ((dx || dy) && x >= 0 && y >= 0 && x < nx && y < ny && cells[y * nx + x]! >= 0)
+              parents.push(cells[y * nx + x]!)
+          }
+        if (parents.length) added.push([iy * nx + ix, parents])
+      }
+    for (const [cell, parents] of added) {
+      cells[cell] = next++
+      ghostParents.push(parents)
+    }
+  }
+  return { lon0, lat0, lonStep, latStep, nx, ny, cells, nodes: hm.points.length, ghostParents }
+}
+
+/** Node scores with the ghosts filled in: each the mean of its parents that have data. */
+function withGhosts(g: GridIndex, scores: Float32Array, out?: Float32Array): Float32Array {
+  const all =
+    out && out.length === g.nodes + g.ghostParents.length
+      ? out
+      : new Float32Array(g.nodes + g.ghostParents.length)
+  all.set(scores.subarray(0, g.nodes))
+  g.ghostParents.forEach((parents, i) => {
+    let sum = 0
+    let n = 0
+    for (const p of parents) {
+      const v = all[p]!
+      if (v === v) {
+        sum += v
+        n++
+      }
+    }
+    all[g.nodes + i] = n ? sum / n : NaN
+  })
+  return all
 }
 
 function node(g: GridIndex, ix: number, iy: number): number {
@@ -366,6 +425,9 @@ function pixelValue(r: Weights, s: Float32Array, k: number): number {
   return Math.min(hi, Math.max(lo, sum))
 }
 
+/** One reused node-score buffer (real + ghost) per raster. */
+const ghostBuffers = new WeakMap<Raster, Float32Array>()
+
 /**
  * Paint one hour into `out` (RGBA, width × height). Pixels outside the corridor
  * are never written, so a zeroed buffer keeps them transparent. Returns the
@@ -378,10 +440,12 @@ export function renderRaster(
   out: Uint8ClampedArray,
 ): number {
   const steps = lut.length / 4 - 1
+  const all = withGhosts(r.grid, scores, ghostBuffers.get(r))
+  ghostBuffers.set(r, all)
   let painted = 0
   for (let k = 0; k < r.offsets.length; k++) {
     const o = r.offsets[k]! * 4
-    const v = pixelValue(r, scores, k)
+    const v = pixelValue(r, all, k)
     if (v !== v) {
       out[o + 3] = 0
       continue
@@ -406,7 +470,7 @@ export function sampleScore(r: Raster, scores: Float32Array, lon: number, lat: n
     corners: Int32Array.from(st.corners),
     frac: Float32Array.from([st.tx, st.ty]),
   }
-  return pixelValue(one, scores, 0)
+  return pixelValue(one, withGhosts(r.grid, scores), 0)
 }
 
 // ---------------------------------------------------------------------------

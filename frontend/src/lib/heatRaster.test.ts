@@ -235,3 +235,38 @@ describe('risk level colours', () => {
     expect(gradient).toContain('20%, rgba(')
   })
 })
+
+describe('diagonal corridor edge', () => {
+  // A staircase of nodes along a diagonal route (a coarse coast-to-coast grid in
+  // miniature), values rising west to east. Sampled along a line just off the
+  // last nodes, the field must change gradually: no jump where one grid cell's
+  // interpolation scheme meets the next one's (the old stair-step edge).
+  const line: LonLat[] = [
+    [-100, 35],
+    [-96, 39],
+  ]
+  const points: LonLat[] = []
+  for (let i = 0; i <= 8; i++)
+    for (const d of [-1, 0, 1]) points.push([-100 + i * 0.5 + d * 0.5, 35 + i * 0.5])
+  const diag: HeatmapResponse = {
+    ...grid(),
+    points,
+    buffer_km: 80,
+    risk: [points.map(([lon]) => (lon + 100.5) / 1.25)],
+  }
+  const r = buildRaster(diag, [line], { pixelsPerStep: 8 })
+  const scores = Float32Array.from((diag.risk[0] ?? []).map((v) => v ?? NaN))
+
+  it('has no seams along the edge', () => {
+    let worst = 0
+    let prev = NaN
+    for (let t = 0.1; t <= 3.9; t += 0.01) {
+      // 0.55° south-east of the route, beyond the outermost real nodes.
+      const v = sampleScore(r, scores, -100 + t + 0.4, 35 + t - 0.4)
+      if (v === v && prev === prev) worst = Math.max(worst, Math.abs(v - prev))
+      prev = v
+    }
+    // The steady gradient alone moves ~0.011 per step; the old edge jumped 0.023.
+    expect(worst).toBeLessThan(0.015)
+  })
+})
