@@ -1,6 +1,6 @@
 # Headwind: weather-aware truck routing
 
-**Live demo: <URL>** (not deployed yet; see [Deployment](#deployment))
+**Live demo: https://weather-truck-routing-peach.vercel.app** · Source: https://github.com/arpan-tanwar/weather-truck-routing
 
 Pick the safest of three truck routes by the weather the truck will **actually drive into**. For each
 route, Headwind checks the forecast at the hour the truck reaches every checkpoint (every 10, 25 or 50
