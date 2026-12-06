@@ -173,7 +173,10 @@ describe('PlaceInput', () => {
     ])
     render(<Harness search={search} />)
     const input = screen.getByRole('combobox', { name: 'From' })
-    await userEvent.type(input, 'Den')
+    // A burst of keystrokes with no wall-clock gaps (typing with userEvent can
+    // stall past the 280 ms debounce on a loaded machine and search twice).
+    act(() => input.focus())
+    for (const text of ['D', 'De', 'Den']) fireEvent.change(input, { target: { value: text } })
     await screen.findByRole('option', { name: /Denver City/ })
     expect(search).toHaveBeenCalledTimes(1) // one call for the whole burst of keystrokes
     expect(search.mock.calls[0]?.[0]).toBe('Den')
@@ -234,6 +237,8 @@ describe('Results', () => {
     expect(within(cards[2] as HTMLElement).getByText('Fastest')).toBeInTheDocument()
     expect(within(cards[2] as HTMLElement).getByText('Shortest')).toBeInTheDocument()
     expect(within(cards[0] as HTMLElement).queryByText('Shortest')).toBeNull()
+    // Arrival in the destination's zone, the abbreviation set apart from the clock.
+    expect(within(cards[0] as HTMLElement).getByText('CST')).toHaveClass('stat-zone')
   })
 
   it('lists a full tie as the API words it', () => {

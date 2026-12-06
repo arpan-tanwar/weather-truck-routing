@@ -220,6 +220,16 @@
   font-size: 0.94rem;
 }
 
+.nowrap {
+  white-space: nowrap;
+}
+
+.stat-zone {
+  color: var(--text-muted);
+  font-size: 0.78rem;
+  font-weight: 500;
+}
+
 .route-risk div[data-level] dt {
   color: var(--chip-text);
 }

@@ -27,6 +27,18 @@ function stopsNote(route: RouteOption): string {
   return `${formatDuration(route.drive_s)} driving + ${parts.join(' and ')} (hours of service)`
 }
 
+/** "Mon, 6:47 AM" kept on one line, the zone ("MST", the destination's) set small after it. */
+function arrivalText(arrival: Date, zone: string | null | undefined) {
+  const text = formatDayClockZone(arrival, zone)
+  const cut = text.lastIndexOf(' ')
+  return (
+    <>
+      <span className="nowrap">{text.slice(0, cut)}</span>{' '}
+      <span className="stat-zone">{text.slice(cut + 1)}</span>
+    </>
+  )
+}
+
 function RouteCardImpl({
   route,
   summary,
@@ -88,7 +100,7 @@ function RouteCardImpl({
         </div>
         <div>
           <dt>Arrives</dt>
-          <dd>{formatDayClockZone(arrival, checkpoints.at(-1)?.timezone)}</dd>
+          <dd>{arrivalText(arrival, checkpoints.at(-1)?.timezone)}</dd>
         </div>
       </dl>
 
