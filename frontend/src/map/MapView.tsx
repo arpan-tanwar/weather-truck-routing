@@ -50,6 +50,15 @@ const US_CENTER: [number, number] = [-98.5, 39]
 /** Below this width the map sits above the planner sheet (see styles/layout.css). */
 const NARROW_QUERY = '(max-width: 899px)'
 
+/** Camera offset that puts the map's centre point just above the timeline overlay. */
+function aboveTimelineOffset(map: MlMap): [number, number] {
+  const mapRect = map.getContainer().getBoundingClientRect()
+  const timeline = document.querySelector('.timeline')?.getBoundingClientRect()
+  if (!timeline) return [0, 0]
+  const targetY = timeline.top - mapRect.top - 16
+  return [0, targetY - mapRect.height / 2]
+}
+
 function geojsonSource(map: MlMap, id: string): GeoJSONSource | undefined {
   return map.getSource(id) as GeoJSONSource | undefined
 }
@@ -143,7 +152,14 @@ function MapViewImpl({
 
     function openPopup(cp: Checkpoint) {
       popupRef.current?.remove()
-      popupRef.current = new maplibregl.Popup({ closeButton: true, maxWidth: '280px', offset: 10 })
+      popupRef.current = new maplibregl.Popup({
+        closeButton: true,
+        maxWidth: '280px',
+        offset: 10,
+        // On phones the timeline covers the lower map, so open above the point;
+        // elsewhere MapLibre picks the side that fits.
+        ...(window.matchMedia(NARROW_QUERY).matches ? { anchor: 'bottom' as const } : {}),
+      })
         .setLngLat([cp.lon, cp.lat])
         .setDOMContent(checkpointPopup(cp, latest.current.selectedRouteId))
         .addTo(map)
@@ -209,7 +225,14 @@ function MapViewImpl({
     if (!map || !focus) return
     const cp = focus.checkpoint
     userMovedRef.current = true
-    map.easeTo({ center: [cp.lon, cp.lat], zoom: Math.max(map.getZoom(), 7), duration: 600 })
+    map.easeTo({
+      center: [cp.lon, cp.lat],
+      zoom: Math.max(map.getZoom(), 7),
+      duration: 600,
+      // On phones the timeline covers much of the short map: put the point just above
+      // it, so the popup (anchored above the point) has the most room.
+      ...(window.matchMedia(NARROW_QUERY).matches ? { offset: aboveTimelineOffset(map) } : {}),
+    })
     openPopupRef.current(cp)
   }, [focus])
 

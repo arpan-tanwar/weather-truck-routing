@@ -11,9 +11,9 @@ interface Props {
 function weatherSummary(cp: Checkpoint): string {
   const w = cp.weather
   if (!w) return 'No forecast'
-  const parts = [`Wind ${Math.round(w.wind_mph ?? 0)} mph`]
-  if ((w.rain_in_hr ?? 0) > 0) parts.push(`rain ${formatRate(w.rain_in_hr, 'in/hr', 2)}`)
-  if ((w.snow_in_hr ?? 0) > 0) parts.push(`snow ${formatRate(w.snow_in_hr, 'in/hr', 2)}`)
+  const parts = [`Wind ${(w.wind_mph ?? 0).toFixed(1)} mph`]
+  if ((w.rain_in_hr ?? 0) > 0) parts.push(`rain ${formatRate(w.rain_in_hr, 'in/hr', 3)}`)
+  if ((w.snow_in_hr ?? 0) > 0) parts.push(`snow ${formatRate(w.snow_in_hr, 'in/hr', 3)}`)
   return parts.join(', ')
 }
 

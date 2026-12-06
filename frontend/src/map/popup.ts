@@ -56,10 +56,10 @@ export function checkpointPopup(cp: Checkpoint, routeId: string): HTMLElement {
   const w = cp.weather
   const table = el('dl', 'cp-popup-grid')
   const rows: Array<[string, string, string | null]> = [
-    ['Wind', w.wind_mph === null ? '—' : `${w.wind_mph.toFixed(0)} mph`, risk.factors.wind],
-    ['Gusts', w.gust_mph === null ? '—' : `${w.gust_mph.toFixed(0)} mph`, null],
-    ['Rain', formatRate(w.rain_in_hr, 'in/hr'), risk.factors.rain],
-    ['Snow', formatRate(w.snow_in_hr, 'in/hr'), risk.factors.snow],
+    ['Wind', w.wind_mph === null ? '—' : `${w.wind_mph.toFixed(1)} mph`, risk.factors.wind],
+    ['Gusts', w.gust_mph === null ? '—' : `${w.gust_mph.toFixed(1)} mph`, null],
+    ['Rain', formatRate(w.rain_in_hr, 'in/hr', 3), risk.factors.rain],
+    ['Snow', formatRate(w.snow_in_hr, 'in/hr', 3), risk.factors.snow],
     ['Temp', w.temp_f === null ? '—' : `${w.temp_f.toFixed(0)}°F`, null],
   ]
   for (const [label, value, level] of rows) {

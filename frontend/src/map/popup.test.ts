@@ -22,6 +22,17 @@ describe('checkpoint popup', () => {
     expect(text).toContain('Rain and snow: totals for 3:00–4:00 AM MST.')
     expect(text).not.toMatch(/^Forecast for/m)
   })
+
+  it('never rounds a value across a risk threshold (24.9 mph stays below 25)', () => {
+    const [cp] = makeCheckpoints(['low'])
+    if (!cp?.weather) throw new Error('fixture has weather')
+    cp.weather = { ...cp.weather, wind_mph: 24.9, rain_in_hr: 0.098 }
+    const text = checkpointPopup(cp, 'A').textContent ?? ''
+    expect(text).toContain('24.9 mph')
+    expect(text).not.toContain('25 mph')
+    expect(text).toContain('0.098 in/hr')
+    expect(text).toContain('Low')
+  })
 })
 
 describe('formatHourWindow', () => {

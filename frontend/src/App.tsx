@@ -113,6 +113,9 @@ export default function App({ search }: Props) {
 
   const onFocusCheckpoint = useCallback((checkpoint: Checkpoint) => {
     setFocus({ checkpoint, nonce: Date.now() })
+    // On phones the list sits below the map: bring the map (and its popup) into view.
+    // Instant, because the popup takes focus as it opens, which would cancel a smooth scroll.
+    if (window.matchMedia(NARROW_QUERY).matches) window.scrollTo({ top: 0, behavior: 'auto' })
   }, [])
 
   const heatmap = heat.status === 'success' ? heat.data : null

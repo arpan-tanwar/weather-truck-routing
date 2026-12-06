@@ -172,6 +172,14 @@
 }
 
 @media (max-width: 899px) {
+  /* The phone map is short: the popup opens above its point, just over the
+     timeline, and scrolls rather than running off the top of the screen. */
+  .maplibregl-popup-content {
+    max-height: 190px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
   /* Scoped under .map so it outranks maplibre-gl.css, which loads after this file. */
   .map .maplibregl-ctrl-group button {
     width: 44px;

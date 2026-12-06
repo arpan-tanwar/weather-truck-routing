@@ -912,5 +912,28 @@ test.describe('states and layout', () => {
     await page.screenshot({ path: `${SHOTS}/mobile-results.png` })
     await page.getByTestId('recommendation-title').scrollIntoViewIfNeeded()
     await page.screenshot({ path: `${SHOTS}/mobile-results-scrolled.png` })
+
+    // Tapping a checkpoint in the list (below the map) brings the map back and shows
+    // its popup on screen, clear of the timeline.
+    const selected = page.locator('[data-selected="true"]')
+    await selected.getByRole('button', { name: /checkpoints$/ }).click()
+    await selected.getByRole('list', { name: 'Checkpoints' }).getByRole('button').nth(3).click()
+    const popup = page.getByTestId('checkpoint-popup')
+    await expect(popup).toBeVisible()
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0)
+    await page.waitForTimeout(900) // camera ease
+    const placement = await page.evaluate(() => {
+      const p = document.querySelector('.maplibregl-popup')?.getBoundingClientRect()
+      const t = document.querySelector('.timeline')?.getBoundingClientRect()
+      const l = document.querySelector('.legend')?.getBoundingClientRect()
+      if (!p || !t || !l) return null
+      return {
+        onScreen: p.top >= 0 && p.bottom <= window.innerHeight,
+        clearOfTimeline: p.bottom <= t.top || p.top >= t.bottom,
+        clearOfLegend: p.top >= l.bottom,
+      }
+    })
+    expect(placement).toEqual({ onScreen: true, clearOfTimeline: true, clearOfLegend: true })
+    await page.screenshot({ path: `${SHOTS}/mobile-checkpoint-popup.png` })
   })
 })
