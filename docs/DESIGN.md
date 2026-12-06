@@ -291,8 +291,11 @@ the winner, which the UI shows as sentences:
 - **Rendering**: one MapLibre `image` source + `raster` layer covering the corridor. When a heatmap
   arrives, the browser builds a raster (up to 1024 px a side, rows evenly spaced in Web Mercator so it
   lines up with the basemap) and precomputes, for every pixel inside the corridor, the 16 grid nodes and
-  weights of a clamped **Catmull-Rom** (bicubic) interpolation, falling back to bilinear at the grid
-  edge or where a node has no data. The clamp keeps values between their surrounding nodes, so a sharp
+  weights of a clamped **Catmull-Rom** (bicubic) interpolation. Two rings of *ghost* nodes around the
+  grid take, each hour, the mean of their neighbours, so the field stays continuous out to the corridor
+  edge instead of switching scheme cell by cell (that switch showed as stair steps on coarse
+  coast-to-coast grids, most on the flat-coloured Risk layer; a unit test measures the seam); where a
+  node has no data it falls back to bilinear. The clamp keeps values between their surrounding nodes, so a sharp
   peak never overshoots into a band it does not reach. A per-pixel alpha fades the field out over the
   last 60 % of the buffer by **distance to the nearest route only**, and pixels past the outermost node use
 the nearest node's value instead of going blank, so the field hugs the routes as a smooth band instead
@@ -395,6 +398,17 @@ rounds of via-point requests for the third route. Our own work is small: OSRM ge
 `polyline6`, cumulative distances are computed once per route and reused for sampling, resampling and
 via points, and the overlap test uses at most 2,000 samples per route. The browser shows slower,
 explained progress stages for trips over 900 straight-line miles.
+
+Measured on 6 Dec 2026 through the real endpoints, in-process, free tier (no key), starting from an
+empty cache:
+
+| Trip | Plan | Locations fetched by the plan | Heatmap | Locations fetched by the heatmap | Total |
+| --- | --- | --- | --- | --- | --- |
+| Seattle → Atlanta | 200 in 8.3 s, lattice 0.3° × 0.4° | 277 (3 batches) | 200 in 3.0 s, 181 nodes | 103 (78 were cached by the plan) | 380 |
+| Miami → Seattle, 70 s later | 200 in 7.7 s, lattice 0.4° × 0.5° | 269 (3 batches) | 200 in 0.5 s, 212 nodes | 33 (the rest cached by the plan and the Seattle trip) | 302 |
+
+Both stayed well inside the ~600/minute quota and neither heatmap needed the automatic retry. OSRM is most
+of the plan time; each weather batch took about 1 s.
 
 **Why not fetch the heatmap from the browser?** Fetching Open-Meteo directly from each browser would
 spread the quota across users' IPs, but it would mean a second copy of the risk rules and load logic in

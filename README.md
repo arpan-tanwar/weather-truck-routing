@@ -17,6 +17,8 @@ for forecasts, Photon for place search. No API keys needed.
 | What-if windstorm (simulated) | Heatmap close-up | Checkpoint popup | Phone |
 | --- | --- | --- | --- |
 | ![windstorm](docs/screenshots/desktop-whatif-windstorm.png) | ![zoom](docs/screenshots/desktop-heatmap-zoom.png) | ![popup](docs/screenshots/desktop-checkpoint-popup.png) | ![mobile](docs/screenshots/mobile-results-scrolled.png) |
+| **Seattle → Atlanta (bounded weather lattice)** | **Light theme** | **Phone, light** | **Checkpoint ETAs in local time** |
+| ![coast to coast](docs/screenshots/desktop-seattle-atlanta.png) | ![light](docs/screenshots/desktop-light.png) | ![mobile light](docs/screenshots/mobile-light.png) | ![ETAs](docs/screenshots/mobile-light-checkpoints.png) |
 
 ## Quick start
 
@@ -88,7 +90,7 @@ the quota arithmetic are explained in **[docs/DESIGN.md](docs/DESIGN.md)**. The 
 ## Testing
 
 ```bash
-make test        # backend pytest (383) + frontend Vitest (130), no network
+make test        # backend pytest (383) + frontend Vitest (131), no network
 make lint        # ruff, ESLint, Prettier, strict TypeScript
 make e2e         # Playwright against the real local stack (20 tests; starts Django and Vite)
 make test-live   # backend checks against the real OSRM / Open-Meteo / Photon
