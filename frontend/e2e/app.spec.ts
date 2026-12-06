@@ -85,6 +85,19 @@ async function waitForHeatmap(page: Page) {
   await page.waitForFunction(() => (window.__wtr?.heatUpdates ?? 0) > 0, null, { timeout: 90_000 })
 }
 
+/** Resolves once the camera has stopped (fit animations, drag inertia). */
+async function mapSettled(page: Page) {
+  await page.waitForFunction(() => {
+    const map = window.__wtr?.map as { isMoving?: () => boolean } | undefined
+    return map?.isMoving ? !map.isMoving() : false
+  })
+  await page.waitForTimeout(100)
+  await page.waitForFunction(() => {
+    const map = window.__wtr?.map as { isMoving?: () => boolean } | undefined
+    return map?.isMoving ? !map.isMoving() : false
+  })
+}
+
 function debug(page: Page): Promise<DebugInfo> {
   return page.evaluate(() => {
     const d = window.__wtr
@@ -567,6 +580,8 @@ test.describe('forecast heatmap', () => {
     await planDallasDenver(page)
     const truck = page.getByTestId('truck-marker')
     await expect(truck).toBeVisible()
+    await page.waitForTimeout(1200) // let the trip's fit animation start and finish
+    await mapSettled(page)
     const before = await truck.boundingBox()
     await page.getByTestId('hour-slider').fill('7')
     await expect(truck).toHaveAttribute('data-status', 'enroute')
@@ -728,6 +743,7 @@ test.describe('degraded mode', () => {
     await page.mouse.down()
     await page.mouse.move(cx - 120, cy - 60, { steps: 6 })
     await page.mouse.up()
+    await mapSettled(page) // drag inertia
     const camera = () =>
       page.evaluate(() => {
         const m = window.__wtr?.map as {
